@@ -379,5 +379,9 @@ setLogUser(null);
 unset($GLOBALS['__db']);
 putenv('DEEPSEEK_API_KEY');
 
+echo "Админка\n";
+require __DIR__ . '/admin_content.php';
+runAdminContentTests();
+
 echo $failures === 0 ? "\nВсе проверки пройдены\n" : "\nПровалено: $failures\n";
 exit($failures === 0 ? 0 : 1);

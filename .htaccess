@@ -1,4 +1,4 @@
-# Закрывает от прямого доступа по HTTP всё, кроме webhook.php и api.php.
+# Закрывает служебные файлы. По HTTP открыты webhook.php, api.php, admin.php и stats.php.
 <FilesMatch "^(\.env.*|.*\.sql|.*\.md|\.git.*)$">
     Require all denied
 </FilesMatch>
