@@ -11,6 +11,10 @@ declare(strict_types=1);
 require __DIR__ . '/src/bootstrap.php';
 require_once __DIR__ . '/src/AdminAuth.php';
 require_once __DIR__ . '/src/ContentRepository.php';
+require_once __DIR__ . '/src/BookImporter.php';
+require_once __DIR__ . '/src/ImportDraft.php';
+require_once __DIR__ . '/src/PdfExtractor.php';
+require_once __DIR__ . '/import_page.php';
 
 adminSendHeaders();
 adminStartSession();
@@ -38,7 +42,7 @@ $section = (string)($_GET['section'] ?? 'paragraphs');
 if (($_GET['cancel'] ?? '') === '1') {
     unset($_SESSION['pending']);
 }
-if (!in_array($section, ['paragraphs', 'facts', 'fact', 'confirm'], true)) {
+if (!in_array($section, ['paragraphs', 'facts', 'fact', 'confirm', 'import'], true)) {
     $section = 'paragraphs';
 }
 $old = $_SESSION['old'] ?? null;
@@ -54,6 +58,8 @@ try {
         adminRenderFactForm($repo, $old);
     } elseif ($section === 'confirm') {
         adminRenderConfirm($repo);
+    } elseif ($section === 'import') {
+        adminRenderImport();
     } else {
         adminRenderParagraphs($repo, $old);
     }
@@ -74,6 +80,13 @@ function adminHandlePost(AdminAuth $auth): never
         exit;
     }
 
+    if (adminRequestTooLarge()) {
+        if (!empty($_SESSION['admin_ok'])) {
+            adminFlash('err', 'Файл больше лимита сервера. Уменьшите PDF или увеличьте upload_max_filesize и post_max_size.');
+            adminRedirect('section=import');
+        }
+    }
+
     $action = (string)($_POST['action'] ?? '');
     if ($action === 'logout') {
         adminLogout();
@@ -85,6 +98,9 @@ function adminHandlePost(AdminAuth $auth): never
         http_response_code(403);
         adminRenderShell('Нужен вход', '<div class="card"><p>Сначала войдите.</p><p><a class="btn ghost" href="admin.php">Ко входу</a></p></div>', false);
         exit;
+    }
+    if ($action === 'parse_pdf' || $action === 'import_book') {
+        adminHandleImport($action);
     }
 
     try {
@@ -689,8 +705,10 @@ function adminRenderShell(string $title, string $body, bool $loggedIn): void
         $section = (string)($_GET['section'] ?? 'paragraphs');
         $paragraphsClass = $section === 'paragraphs' || $section === '' ? ' class="active"' : '';
         $factsClass = $section === 'facts' || $section === 'fact' ? ' class="active"' : '';
+        $importClass = $section === 'import' ? ' class="active"' : '';
         $nav = '<nav class="nav"><a' . $paragraphsClass . ' href="admin.php?section=paragraphs">Параграфы</a>'
             . '<a' . $factsClass . ' href="admin.php?section=facts">Случайные факты</a>'
+            . '<a' . $importClass . ' href="admin.php?section=import">Загрузка</a>'
             . '<form method="post" action="admin.php">' . adminCsrfField()
             . '<input type="hidden" name="action" value="logout"><button type="submit">Выйти</button></form></nav>';
     }
@@ -759,6 +777,19 @@ function adminFactsQuery(string $query, int $page): string
     return http_build_query($params);
 }
 
+function adminRequestTooLarge(): bool
+{
+    $length = (int)($_SERVER['CONTENT_LENGTH'] ?? 0);
+    if ($length < 1024) {
+        return false;
+    }
+    if ($_POST === [] && $_FILES === []) {
+        return true;
+    }
+    $error = $_FILES['pdf']['error'] ?? null;
+    return $error === UPLOAD_ERR_INI_SIZE || $error === UPLOAD_ERR_FORM_SIZE;
+}
+
 function adminInt(mixed $value): int
 {
     if (is_int($value)) {
@@ -823,7 +854,11 @@ h1 { font-size: 1.45rem; } h2 { font-size: 1.2rem; } h3 { font-size: 1rem; margi
 p { margin: 0 0 10px; }
 label { display: block; font-weight: 600; margin: 12px 0 6px; }
 label.check { font-weight: 500; display: flex; gap: 8px; align-items: flex-start; }
-input[type="text"], input[type="password"], input[type="search"], select, textarea { width: 100%; font: inherit; color: inherit; background: #fff; border: 1px solid #cfc6b4; border-radius: 10px; padding: 10px 12px; min-height: 44px; }
+input[type="text"], input[type="password"], input[type="search"], input[type="number"], input[type="file"], select, textarea { width: 100%; font: inherit; color: inherit; background: #fff; border: 1px solid #cfc6b4; border-radius: 10px; padding: 10px 12px; min-height: 44px; }
+.stats { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.stat { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+.preview-text { white-space: pre-wrap; }
+.flag { color: var(--danger); }
 label.check input { width: 1.15rem; height: 1.15rem; min-height: 0; margin-top: 0.2rem; flex: 0 0 auto; }
 textarea { min-height: 130px; resize: vertical; }
 button, .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 14px; border-radius: 10px; border: 1px solid transparent; font: inherit; text-decoration: none; cursor: pointer; background: #fff; color: var(--ink); }

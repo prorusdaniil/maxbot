@@ -383,5 +383,9 @@ echo "Админка\n";
 require __DIR__ . '/admin_content.php';
 runAdminContentTests();
 
+echo "Учебник\n";
+require __DIR__ . '/textbook.php';
+runTextbookTests();
+
 echo $failures === 0 ? "\nВсе проверки пройдены\n" : "\nПровалено: $failures\n";
 exit($failures === 0 ? 0 : 1);
