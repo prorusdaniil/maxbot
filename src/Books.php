@@ -28,7 +28,7 @@ class Books
         ],
     ];
 
-    private const BOOKS_CACHE_TTL = 3600;
+    private const CACHE_TTL = 3600;
 
     public function __construct(
         private readonly string $bookApiUrl,
@@ -62,7 +62,7 @@ class Books
                 $cached = $decoded;
             }
         }
-        if ($cached !== null && time() - (int)$cached['time'] < self::BOOKS_CACHE_TTL) {
+        if ($cached !== null && time() - (int)$cached['time'] < self::CACHE_TTL) {
             return self::intKeys($cached['books']);
         }
 
@@ -78,6 +78,53 @@ class Books
 
         @file_put_contents($cacheFile, json_encode(['time' => time(), 'books' => $books]), LOCK_EX);
         return $books;
+    }
+
+    /**
+     * Параграфы одной книги для поиска по теме: номер, название и текст.
+     * Каталог всех книг кэшируется на час, как список книг. Нейросеть не вызывается.
+     *
+     * @return list<array{id:int,title:string,text:string}>
+     * @throws HttpException|BookApiError
+     */
+    public function fetchParagraphs(int $bookId): array
+    {
+        $catalog = $this->fetchParagraphCatalog();
+        return $catalog[$bookId] ?? [];
+    }
+
+    /**
+     * Все параграфы API, сгруппированные по книге.
+     *
+     * @return array<int, list<array{id:int,title:string,text:string}>>
+     * @throws HttpException|BookApiError
+     */
+    public function fetchParagraphCatalog(): array
+    {
+        $cacheFile = sys_get_temp_dir() . '/maxbot_paragraphs_' . md5($this->bookApiUrl) . '.json';
+        $cached = null;
+        if (is_readable($cacheFile)) {
+            $decoded = json_decode((string)file_get_contents($cacheFile), true);
+            if (is_array($decoded) && isset($decoded['time'], $decoded['catalog']) && is_array($decoded['catalog'])) {
+                $cached = $decoded;
+            }
+        }
+        if ($cached !== null && time() - (int)$cached['time'] < self::CACHE_TTL) {
+            return self::normalizeCatalog($cached['catalog']);
+        }
+
+        try {
+            $catalog = self::parseParagraphCatalog(httpGetJson($this->bookApiUrl, [], 30.0));
+        } catch (HttpException | BookApiError $e) {
+            if ($cached === null) {
+                throw $e;
+            }
+            logException('Не удалось обновить каталог параграфов, используется устаревший кэш', $e);
+            return self::normalizeCatalog($cached['catalog']);
+        }
+
+        @file_put_contents($cacheFile, json_encode(['time' => time(), 'catalog' => $catalog], JSON_UNESCAPED_UNICODE), LOCK_EX);
+        return $catalog;
     }
 
     /**
@@ -160,6 +207,111 @@ class Books
             throw new BookApiError('В ответе API нет текста параграфа');
         }
         return [trim($title), $paragraphText];
+    }
+
+    /**
+     * Список параграфов API без фильтра: [{"bookId": 9, "paragraphId": 10, "title": "...", "parts": [...]}].
+     * Строки без номера или названия пропускаются.
+     *
+     * @return array<int, list<array{id:int,title:string,text:string}>>
+     */
+    public static function parseParagraphCatalog(mixed $data): array
+    {
+        if (!is_array($data) || !array_is_list($data)) {
+            throw new BookApiError('Каталог параграфов вернул не список');
+        }
+        $byBook = [];
+        foreach ($data as $item) {
+            if (
+                !is_array($item)
+                || !isset($item['bookId'], $item['paragraphId'], $item['title'])
+                || !is_int($item['bookId'])
+                || !is_int($item['paragraphId'])
+                || !is_string($item['title'])
+                || $item['bookId'] <= 0
+                || $item['paragraphId'] <= 0
+                || trim($item['title']) === ''
+            ) {
+                continue;
+            }
+            if (isset($byBook[$item['bookId']][$item['paragraphId']])) {
+                continue;
+            }
+            $byBook[$item['bookId']][$item['paragraphId']] = [
+                'id' => $item['paragraphId'],
+                'title' => trim($item['title']),
+                'text' => self::paragraphPlainText($item),
+            ];
+        }
+        if (!$byBook) {
+            throw new BookApiError('В каталоге параграфов нет данных');
+        }
+        $catalog = [];
+        foreach ($byBook as $bookId => $paragraphs) {
+            ksort($paragraphs);
+            $catalog[$bookId] = array_values($paragraphs);
+        }
+        return $catalog;
+    }
+
+    /** Название и текст частей плюс вопросы — по ним ищем тему, без лишних полей API. */
+    private static function paragraphPlainText(array $item): string
+    {
+        $chunks = [];
+        if (is_array($item['parts'] ?? null)) {
+            foreach ($item['parts'] as $part) {
+                if (!is_array($part)) {
+                    continue;
+                }
+                foreach (['title', 'text'] as $key) {
+                    if (isset($part[$key]) && is_string($part[$key]) && trim($part[$key]) !== '') {
+                        $chunks[] = trim($part[$key]);
+                    }
+                }
+            }
+        }
+        if (is_array($item['questions'] ?? null)) {
+            foreach ($item['questions'] as $question) {
+                if (is_string($question) && trim($question) !== '') {
+                    $chunks[] = trim($question);
+                }
+            }
+        }
+        $text = implode("\n", $chunks);
+        if (mb_strlen($text) > 20000) {
+            $text = mb_substr($text, 0, 20000);
+        }
+        return $text;
+    }
+
+    /** @return array<int, list<array{id:int,title:string,text:string}>> */
+    private static function normalizeCatalog(array $catalog): array
+    {
+        $result = [];
+        foreach ($catalog as $bookId => $paragraphs) {
+            if (!is_array($paragraphs)) {
+                continue;
+            }
+            $list = [];
+            foreach ($paragraphs as $item) {
+                if (!is_array($item) || !isset($item['id'], $item['title']) || !is_string($item['title']) || trim($item['title']) === '') {
+                    continue;
+                }
+                $id = (int)$item['id'];
+                if ($id <= 0) {
+                    continue;
+                }
+                $list[] = [
+                    'id' => $id,
+                    'title' => trim($item['title']),
+                    'text' => is_string($item['text'] ?? null) ? $item['text'] : '',
+                ];
+            }
+            if ($list) {
+                $result[(int)$bookId] = $list;
+            }
+        }
+        return $result;
     }
 
     /**

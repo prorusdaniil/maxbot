@@ -4,7 +4,7 @@ declare(strict_types=1);
 /** Данные текущего диалога пользователя. */
 final class UserContext
 {
-    /** @param 'choose_book'|'enter_paragraph'|'ready'|'discuss' $stage */
+    /** @param 'choose_book'|'enter_paragraph'|'search_paragraph'|'ready'|'discuss' $stage */
     public function __construct(
         public string $stage = 'choose_book',
         public ?int $bookId = null,

@@ -100,6 +100,41 @@ final class Keyboards
         return self::keyboard($rows);
     }
 
+    /** Кнопки экрана выбранной книги (поиск по теме). Пустой список — без клавиатуры. */
+    public static function book(): ?array
+    {
+        $rows = [];
+        foreach (self::config()['book']['buttons'] ?? [] as [$text, $payload]) {
+            $rows[] = [self::button($text, $payload)];
+        }
+        return $rows === [] ? null : self::keyboard($rows);
+    }
+
+    public static function searchBack(): array
+    {
+        return self::keyboard([[self::button(...self::config()['search_back'])]]);
+    }
+
+    /** @param list<array{id:int,title:string}> $matches */
+    public static function searchResults(array $matches): array
+    {
+        $rows = [];
+        foreach ($matches as $match) {
+            $rows[] = [self::button(self::paragraphLabel((int)$match['id'], (string)$match['title']), 'paragraph:' . $match['id'])];
+        }
+        $rows[] = [self::button(...self::config()['search_back'])];
+        return self::keyboard($rows);
+    }
+
+    private static function paragraphLabel(int $id, string $title): string
+    {
+        $label = preg_replace('/\s+/u', ' ', $id . '. ' . $title) ?? ($id . '. ' . $title);
+        if (mb_strlen($label) > 64) {
+            $label = rtrim(mb_substr($label, 0, 63)) . '…';
+        }
+        return $label;
+    }
+
     public static function menu(): array
     {
         $rows = [];

@@ -122,9 +122,20 @@ final class Bot
             $this->sendText($chatId, 'Сначала выбери книгу командой /start.');
         } elseif ($context->stage === 'discuss') {
             $this->handleDiscussion($context, $userId, $chatId, $text);
+        } elseif (self::looksLikeParagraphNumber($text)) {
+            // Чистое число — сразу параграф, даже если ученик искал тему словами.
+            $this->handleParagraphNumber($context, $userId, $chatId, $text);
+        } elseif ($context->bookId !== null) {
+            $this->handleTopicSearch($context, $userId, $chatId, $text);
         } else {
             $this->handleParagraphNumber($context, $userId, $chatId, $text);
         }
+    }
+
+    /** Сообщение целиком — целое число (в том числе 0, минус и слишком длинное). */
+    private static function looksLikeParagraphNumber(string $text): bool
+    {
+        return preg_match('/^-?\d+$/', $text) === 1;
     }
 
     /** Кнопка «Начать» в MAX присылает bot_started, а не текст /start. */
@@ -155,6 +166,12 @@ final class Bot
         }
         $paragraphId = (int)$text;
 
+        $this->openParagraph($context, $userId, $chatId, $paragraphId);
+    }
+
+    /** Загружает параграф и показывает меню действий — и для номера, и для кнопки из поиска. */
+    private function openParagraph(UserContext $context, int $userId, int $chatId, int $paragraphId): void
+    {
         if ($context->bookId === null) {
             botLog('error', "У контекста пользователя $userId нет выбранной книги");
             $this->sessions->set($userId, UserContext::restart($this->sessions->get($userId), 'choose_book'));
@@ -234,6 +251,18 @@ final class Bot
             $this->handleRandomFact($chatId);
             return;
         }
+        if ($payload === 'search_topic') {
+            $this->handleSearchTopic($userId, $chatId);
+            return;
+        }
+        if ($payload === 'search_back') {
+            $this->handleSearchBack($userId, $chatId);
+            return;
+        }
+        if (str_starts_with($payload, 'paragraph:')) {
+            $this->handleParagraphPick($userId, $chatId, $payload);
+            return;
+        }
 
         if ($context === null || !in_array($context->stage, ['ready', 'discuss'], true) || $context->paragraphId === null) {
             $this->sendText($chatId, 'Сначала загрузи параграф: введи /start и выбери книгу.');
@@ -285,7 +314,113 @@ final class Bot
         }
 
         $this->sessions->set($userId, UserContext::restart($this->sessions->get($userId), 'enter_paragraph', $bookId));
-        $this->sendText($chatId, strtr(Keyboards::config()['book']['text'], ['{book}' => $books[$bookId]]));
+        $this->sendBookPrompt($chatId, $bookId, $books[$bookId]);
+    }
+
+    /** Просит номер или тему. Название можно передать, если список книг уже загружен. */
+    private function sendBookPrompt(int $chatId, int $bookId, ?string $bookTitle = null): void
+    {
+        if ($bookTitle === null) {
+            try {
+                $books = $this->books->fetchBooks();
+            } catch (HttpException | BookApiError $e) {
+                logException('Не удалось загрузить список книг', $e);
+                $this->sendText($chatId, 'Введи номер параграфа или напиши тему.', Keyboards::book());
+                return;
+            }
+            $bookTitle = $books[$bookId] ?? '';
+        }
+        if ($bookTitle === '') {
+            $this->sendText($chatId, 'Эта книга недоступна. Введи /start.');
+            return;
+        }
+        $this->sendText($chatId, strtr(Keyboards::config()['book']['text'], ['{book}' => $bookTitle]), Keyboards::book());
+    }
+
+    private function handleSearchTopic(int $userId, int $chatId): void
+    {
+        $context = $this->sessions->get($userId);
+        if ($context === null || $context->bookId === null) {
+            $this->sendText($chatId, 'Сначала выбери книгу командой /start.');
+            return;
+        }
+        $context->stage = 'search_paragraph';
+        $this->sendText($chatId, Keyboards::config()['search']['prompt'], Keyboards::searchBack());
+    }
+
+    private function handleSearchBack(int $userId, int $chatId): void
+    {
+        $context = $this->sessions->get($userId);
+        if ($context !== null && $context->paragraphId !== null && $context->bookId !== null) {
+            $context->stage = 'ready';
+            $this->sendMenu($chatId, 'Выбери действие или введи номер другого параграфа:');
+            return;
+        }
+        if ($context !== null && $context->bookId !== null) {
+            $context->stage = 'enter_paragraph';
+            $this->sendBookPrompt($chatId, $context->bookId);
+            return;
+        }
+        $this->sendText($chatId, 'Сначала выбери книгу командой /start.');
+    }
+
+    /** Кнопка с результатом поиска открывает параграф так же, как введённый номер. */
+    private function handleParagraphPick(int $userId, int $chatId, string $payload): void
+    {
+        $rawId = substr($payload, strlen('paragraph:'));
+        if (!preg_match('/^\d+$/', $rawId) || strlen($rawId) > 9 || (int)$rawId <= 0) {
+            botLog('warning', 'Неверный payload параграфа: ' . $payload);
+            $this->sendText($chatId, 'Не удалось определить параграф. Введи номер или тему ещё раз.');
+            return;
+        }
+        $context = $this->sessions->get($userId);
+        if ($context === null || $context->bookId === null) {
+            $this->sendText($chatId, 'Сначала выбери книгу командой /start.');
+            return;
+        }
+        $this->openParagraph($context, $userId, $chatId, (int)$rawId);
+    }
+
+    private function handleTopicSearch(UserContext $context, int $userId, int $chatId, string $query): void
+    {
+        $texts = Keyboards::config()['search'];
+        if (!ParagraphSearch::hasQuery($query)) {
+            $this->sendText($chatId, $texts['too_short'], Keyboards::searchBack());
+            return;
+        }
+        if ($context->bookId === null) {
+            $this->sendText($chatId, 'Сначала выбери книгу командой /start.');
+            return;
+        }
+        try {
+            $paragraphs = $this->books->fetchParagraphs($context->bookId);
+        } catch (HttpException | BookApiError $e) {
+            logException("Не удалось загрузить параграфы для поиска, книга {$context->bookId}", $e);
+            $this->sendText($chatId, $texts['failed'], Keyboards::searchBack());
+            return;
+        }
+        if ($paragraphs === []) {
+            $this->sendText($chatId, $texts['no_list'], Keyboards::searchBack());
+            return;
+        }
+
+        $matches = ParagraphSearch::search($query, $paragraphs);
+        statsLog('search_topic', $context->bookId);
+        $shown = self::topicLabel($query);
+        if ($matches === []) {
+            $this->sendText($chatId, strtr($texts['empty'], ['{query}' => $shown]), Keyboards::searchBack());
+            return;
+        }
+        $this->sendText($chatId, strtr($texts['results'], ['{query}' => $shown]), Keyboards::searchResults($matches));
+    }
+
+    private static function topicLabel(string $query): string
+    {
+        $query = preg_replace('/\s+/u', ' ', trim($query)) ?? trim($query);
+        if (mb_strlen($query) > 80) {
+            $query = rtrim(mb_substr($query, 0, 79)) . '…';
+        }
+        return $query;
     }
 
     private function handleFeature(UserContext $context, int $userId, int $chatId, string $feature): void

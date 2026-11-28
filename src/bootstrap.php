@@ -12,6 +12,7 @@ require_once __DIR__ . '/Llm/LlmClient.php';
 require_once __DIR__ . '/Llm/DeepSeekClient.php';
 require_once __DIR__ . '/Llm/Llm.php';
 require_once __DIR__ . '/Books.php';
+require_once __DIR__ . '/ParagraphSearch.php';
 require_once __DIR__ . '/Quiz.php';
 require_once __DIR__ . '/MaxApi.php';
 require_once __DIR__ . '/Sessions.php';

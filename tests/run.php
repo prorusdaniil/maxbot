@@ -89,6 +89,23 @@ class FakeBooks extends Books
     {
         return 'Случайный факт о Ком-то:\nфакт';
     }
+
+    /** @var array<int, list<array{id:int,title:string,text:string}>> */
+    public array $paragraphs = [
+        3 => [
+            ['id' => 2, 'title' => 'Крестовые походы', 'text' => 'Рыцари отправились освобождать Гроб Господень.'],
+            ['id' => 4, 'title' => 'Византийская империя', 'text' => 'Империя со столицей в Константинополе.'],
+            ['id' => 8, 'title' => 'Торговые пути', 'text' => 'Саладин заключил перемирие с крестоносцами.'],
+        ],
+    ];
+
+    public function fetchParagraphs(int $bookId): array
+    {
+        if ($this->fail) {
+            throw new HttpException('HTTP 500', 500);
+        }
+        return $this->paragraphs[$bookId] ?? [];
+    }
 }
 
 class FakeLlm implements LlmClient
@@ -127,6 +144,22 @@ function callback(int $user, string $payload): array
         'callback' => ['callback_id' => "cb-$payload", 'payload' => $payload, 'user' => ['user_id' => $user]],
         'message' => ['recipient' => ['chat_id' => $user + 1000, 'chat_type' => 'dialog']],
     ];
+}
+
+/** @param array<int,string> $titles @return list<array{id:int,title:string,text:string}> */
+function paragraphsFromTitles(array $titles): array
+{
+    $list = [];
+    foreach ($titles as $id => $title) {
+        $list[] = ['id' => $id, 'title' => $title, 'text' => ''];
+    }
+    return $list;
+}
+
+/** @param list<array{id:int,title:string,text?:string}> $paragraphs @return list<int> */
+function topIds(string $query, array $paragraphs): array
+{
+    return array_column(ParagraphSearch::search($query, $paragraphs), 'id');
 }
 
 function buttons(array $sentMessage): array
@@ -189,13 +222,26 @@ check('неверный id книги', str_contains($api->lastText(), 'Не у�
 
 $api->reset();
 run(callback($u, 'book:3'));
-check('выбор книги', $api->lastText() === 'Выбрана книга «История». Введи номер параграфа:');
+$sent = $api->sent()[0];
+check(
+    'выбор книги',
+    $sent['text'] === 'Выбрана книга «История». Введи номер параграфа или напиши тему, например «крестовые походы»:'
+        && buttons($sent) === ['search_topic'],
+    json_encode($sent, JSON_UNESCAPED_UNICODE)
+);
 
-foreach (['abc', '0', '-5', '12345678901234'] as $bad) {
+foreach (['0', '-5', '12345678901234'] as $bad) {
     $api->reset();
     run(message($u, $bad));
     check("некорректный номер '$bad'", str_contains($api->lastText(), 'положительное целое'));
 }
+
+$api->reset();
+$llmBefore = count($llm->requests);
+run(message($u, 'abc'));
+check('слова вместо номера ищут тему', str_contains($api->lastText(), 'Не нашлось параграфа по теме «abc»'));
+check('поиск не вызывает ИИ', count($llm->requests) === $llmBefore);
+check('из пустого поиска можно вернуться', buttons($api->sent()[0]) === ['search_back']);
 
 $api->reset();
 run(message($u, '404'));
@@ -204,7 +250,7 @@ check('параграф не найден', str_contains($api->lastText(), 'Не
 $api->reset();
 run(message($u, '7'));
 $sent = $api->sent()[0];
-check('параграф загружен, меню', str_contains($sent['text'], 'Параграф 7') && buttons($sent) === ['feature:summary', 'feature:answers', 'feature:theses', 'quiz', 'discuss'], json_encode($sent));
+check('параграф загружен, меню', str_contains($sent['text'], 'Параграф 7') && buttons($sent) === ['feature:summary', 'feature:answers', 'feature:theses', 'quiz', 'discuss', 'search_topic'], json_encode($sent));
 
 $api->reset();
 run(callback($u, 'feature:theses'));
@@ -295,6 +341,89 @@ $api->reset();
 run(callback($u, 'quiz'));
 check('невалидный тест', str_contains($api->lastText(), 'Не удалось составить тест'));
 
+echo "Поиск по теме\n";
+$searchUser = 50;
+foreach ([message($searchUser, '/start'), callback($searchUser, 'book:3')] as $step) {
+    run($step);
+}
+$api->reset();
+$llmBefore = count($llm->requests);
+run(message($searchUser, 'крестовые походы'));
+$sent = $api->sent()[0];
+check(
+    'тема: кнопка с номером и названием',
+    str_contains($sent['text'], 'крестовые походы') && buttons($sent)[0] === 'paragraph:2' && in_array('search_back', buttons($sent), true),
+    json_encode($sent, JSON_UNESCAPED_UNICODE)
+);
+check('поиск темы не вызывает ИИ', count($llm->requests) === $llmBefore);
+
+$api->reset();
+run(message($searchUser, '2'));
+$byNumber = $api->lastText();
+$numberButtons = buttons($api->sent()[0]);
+run(callback($searchUser, 'search_topic'));
+run(message($searchUser, 'Крестовый поход'));
+run(callback($searchUser, 'paragraph:2'));
+check('кнопка поиска открывает параграф как номер', $api->lastText() === $byNumber && buttons($api->sent()[count($api->sent()) - 1]) === $numberButtons, $api->lastText());
+
+$api->reset();
+run(message($searchUser, 'византея'));
+check('опечатка в теме', buttons($api->sent()[0])[0] === 'paragraph:4', json_encode(buttons($api->sent()[0])));
+$api->reset();
+run(message($searchUser, 'ВИЗАНТИЯ'));
+check('другая форма слова', in_array('paragraph:4', buttons($api->sent()[0]), true));
+$api->reset();
+run(message($searchUser, 'саладин'));
+check('слово из текста параграфа', buttons($api->sent()[0])[0] === 'paragraph:8');
+
+$api->reset();
+run(message($searchUser, 'ыыыыыыыы'));
+check('нет результатов — понятный текст и назад', str_contains($api->lastText(), 'Не нашлось') && buttons($api->sent()[0]) === ['search_back']);
+$api->reset();
+run(callback($searchUser, 'search_back'));
+check('назад из поиска возвращает в меню параграфа', $api->lastText() === 'Выбери действие или введи номер другого параграфа:' && in_array('feature:summary', buttons($api->sent()[0]), true));
+
+$api->reset();
+run(message($searchUser, '7'));
+check('число после поиска открывает параграф', str_contains($api->lastText(), 'Параграф 7') && in_array('quiz', buttons($api->sent()[0]), true));
+
+$fresh = 51;
+run(message($fresh, '/start'));
+run(callback($fresh, 'book:3'));
+$api->reset();
+run(callback($fresh, 'search_topic'));
+check('кнопка «Найти параграф по теме»', str_contains($api->lastText(), 'крестовые походы') && buttons($api->sent()[0]) === ['search_back']);
+$api->reset();
+run(message($fresh, 'и'));
+check('слишком короткий запрос', str_contains($api->lastText(), 'Напиши тему словами'));
+$api->reset();
+run(callback($fresh, 'search_back'));
+check('назад к номеру параграфа', str_contains($api->lastText(), 'Выбрана книга «История»') && buttons($api->sent()[0]) === ['search_topic']);
+$api->reset();
+run(message($fresh, '4'));
+check('номер с экрана книги по-прежнему открывает параграф', str_contains($api->lastText(), 'Параграф 4'));
+
+run(message($fresh, '/start'));
+run(callback($fresh, 'book:5'));
+$api->reset();
+run(message($fresh, 'византия'));
+check('книга без списка параграфов', str_contains($api->lastText(), 'нет списка параграфов'));
+
+$GLOBALS['__db'] = $pdo;
+setLogUser(50, 'masha');
+$beforeStats = (int)$pdo->query("SELECT COUNT(*) FROM stats WHERE feature = 'search_topic'")->fetchColumn();
+$api->reset();
+run(message($searchUser, 'крестовые походы'));
+$stat = $pdo->query("SELECT user_id, book_id, feature, paragraph_id FROM stats WHERE feature = 'search_topic' ORDER BY rowid DESC LIMIT 1")->fetch(PDO::FETCH_NUM);
+check(
+    'поиск пишется в статистику',
+    (int)$pdo->query("SELECT COUNT(*) FROM stats WHERE feature = 'search_topic'")->fetchColumn() === $beforeStats + 1
+        && ($stat === ['50', '3', 'search_topic', null] || $stat === [50, 3, 'search_topic', null]),
+    json_encode($stat)
+);
+setLogUser(null);
+unset($GLOBALS['__db']);
+
 echo "Прочее\n";
 $books->featureText = str_repeat('я', 3900 * 2 + 5);
 $api->reset();
@@ -318,6 +447,105 @@ check('parseBooks', Books::parseBooks([['bookId' => 3, 'title' => ' A '], ['book
 check('parseFeatureText список', Books::parseFeatureText(['answers' => ['a', ' ', 'b']], 'answers', true) === "1. a\n\n2. b");
 check('parseFeatureText пусто', Books::parseFeatureText(['summary' => '  '], 'summary', false) === null);
 check('parseParagraph', Books::parseParagraph(['title' => 'T', 'parts' => [['text' => 'a'], ['text' => ' '], ['text' => 'b']]]) === ['T', "a\n\nb"]);
+$catalog = Books::parseParagraphCatalog([
+    ['bookId' => 9, 'paragraphId' => 10, 'title' => ' Крестовые походы ', 'parts' => [['title' => 'Первый поход', 'text' => 'Рыцари']], 'questions' => ['Кто такой Саладин?']],
+    ['bookId' => 9, 'paragraphId' => 2, 'title' => 'Византия', 'parts' => []],
+    ['bookId' => 8, 'paragraphId' => 4, 'title' => 'Козельск', 'parts' => 'не список'],
+    ['bookId' => 0, 'paragraphId' => 1, 'title' => 'нет'],
+    ['bookId' => 9, 'paragraphId' => 2, 'title' => 'дубль не затирает', 'parts' => []],
+    'мусор',
+]);
+check(
+    'parseParagraphCatalog',
+    array_keys($catalog) === [9, 8]
+        && array_column($catalog[9], 'id') === [2, 10]
+        && $catalog[9][0]['title'] === 'Византия'
+        && str_contains($catalog[9][1]['text'], 'Саладин')
+        && str_contains($catalog[9][1]['text'], 'Первый поход')
+        && $catalog[8][0]['text'] === ''
+);
+
+$history = paragraphsFromTitles([
+    1 => 'От Древности к Средневековью: Рим, варвары и христианская Церковь',
+    2 => 'Византийская империя и её соседи',
+    3 => 'От королевства Хлодвига к империи Карла Великого',
+    4 => 'Европа в IX—XI вв.',
+    5 => 'Возникновение ислама и государства у арабов',
+    6 => 'Арабский халифат, его расцвет и распад',
+    7 => 'Сеньоры и вассалы',
+    8 => 'Католическая Церковь и духовенство',
+    9 => 'Крестьяне и горожане',
+    10 => 'Крестовые походы',
+    11 => 'Англия, Франция и государства Пиренейского полуострова в XI — начале XIV в.',
+    12 => 'Священная Римская империя и её соседи',
+    13 => 'Западноевропейская культура в XI—XIV вв.',
+    14 => 'Кочевники Великой степи и их соседи в Средние века',
+    15 => 'Китай и Япония в Средние века',
+    16 => 'Индия в Средние века',
+    17 => 'Народы и государства Африки',
+    18 => 'Цивилизации доколумбовой Америки',
+    19 => 'Европа в XIV — первой половине XV в.',
+    20 => 'Гибель Византии и возникновение Османской империи',
+    21 => 'Европа на пороге Нового времени',
+]);
+$kaluga = paragraphsFromTitles([
+    1 => 'Из глубины веков: история Калужского края глазами археолога',
+    2 => 'Вятичи — древние жители Калужской земли',
+    3 => 'Кукша — креститель вятичей',
+    4 => 'Злой город: Батыево нашествие и оборона Козельска',
+    5 => 'Между Московским княжеством и Литвой',
+    6 => 'Великое стояние на Угре 1480 г. и рождение независимого Русского государства',
+    7 => 'Калужское удельное княжество',
+    8 => 'Калужская застава: крепости и монастыри как оборонительные сооружения',
+    9 => 'Окский рубеж XVI–XVII вв. на защите южных окраин Московского государства',
+    10 => 'Защитник русских земель князь Михаил Иванович Воротынский',
+    11 => 'Восстание под предводительством Ивана Болотникова: калужский период',
+    12 => 'Лжедмитрий II в Калуге',
+    13 => 'Подвиг М. К. Волконского, защитника Пафнутьев-Боровского монастыря',
+    14 => 'Калужский воевода князь Дмитрий Михайлович Пожарский',
+    15 => 'Калужский край — один из центров старообрядчества. Протопоп Аввакум и боярыня Морозова на Боровской земле',
+    16 => 'Калужская земля — родина трёх цариц',
+    17 => 'Палаты Коробовых — старейший памятник гражданского зодчества XVII в. в Калужском крае',
+    18 => 'Чугуноплавильные и железоделательные предприятия',
+    19 => 'Парусно-полотняное, бумажное и другие производства',
+    20 => 'Калужские купцы',
+    21 => 'Ремёсла и промыслы Калужского края',
+    22 => 'Посещение Калужского края императрицей Екатериной II в 1775 г.',
+    23 => 'Образование Калужской губернии.',
+    24 => 'Становление архитектурного облика Калуги и уездных городов',
+    25 => 'Музеи - хранители времени',
+    26 => 'Традиционный народный костюм',
+    27 => 'Народные художественные промыслы',
+]);
+check('поиск: крестовые походы', topIds('крестовые походы', $history)[0] === 10, json_encode(topIds('крестовые походы', $history)));
+check('поиск: крестовый поход', topIds('крестовый поход', $history)[0] === 10);
+check('поиск: опечатка крестовие', topIds('крестовие походы', $history)[0] === 10, json_encode(topIds('крестовие походы', $history)));
+$byzantium = topIds('византия', $history);
+check('поиск: византия', in_array(2, $byzantium, true) && in_array(20, $byzantium, true), json_encode($byzantium));
+$byzantiumTypo = topIds('византея', $history);
+check('поиск: опечатка византея', in_array(2, $byzantiumTypo, true) && in_array(20, $byzantiumTypo, true), json_encode($byzantiumTypo));
+check('поиск: ислам', topIds('ислам', $history)[0] === 5, json_encode(topIds('ислам', $history)));
+check('поиск: япония', topIds('япония', $history)[0] === 15);
+$rome = topIds('рим', $history);
+check('поиск: рим', in_array(1, $rome, true) && in_array(12, $rome, true), json_encode($rome));
+check('поиск: козельск', topIds('козельск', $kaluga)[0] === 4, json_encode(topIds('козельск', $kaluga)));
+check('поиск: екатерина', topIds('екатерина', $kaluga)[0] === 22, json_encode(topIds('екатерина', $kaluga)));
+check('поиск: пожарский', topIds('пожарский', $kaluga)[0] === 14);
+check('поиск: морозова', topIds('боярыня морозова', $kaluga)[0] === 15);
+check('поиск: 1480', topIds('1480', $kaluga)[0] === 6);
+check('поиск: вятичей', in_array(2, topIds('вятичей', $kaluga), true) && in_array(3, topIds('вятичей', $kaluga), true), json_encode(topIds('вятичей', $kaluga)));
+check('поиск: пустой запрос', ParagraphSearch::search('и в на', $history) === [] && ParagraphSearch::hasQuery('и в на') === false);
+check('поиск: бессмыслица', ParagraphSearch::search('ыыыыыыыы', $history) === []);
+check('поиск: ё и регистр', topIds('ЧЕРНАЯ смерть', [['id' => 3, 'title' => 'Чёрная смерть', 'text' => '']]) === [3]);
+$withText = [['id' => 1, 'title' => 'Торговля', 'text' => 'Саладин заключил мир с крестоносцами.'], ['id' => 2, 'title' => 'Другая тема', 'text' => 'Про урожай.']];
+check('поиск: слово только в тексте', topIds('саладын', $withText) === [1], json_encode(topIds('саладын', $withText)));
+$longKeyboard = Keyboards::searchResults([['id' => 15, 'title' => str_repeat('Калужский край ', 8)]]);
+$longLabel = $longKeyboard['payload']['buttons'][0][0]['text'];
+check(
+    'длинное название на кнопке обрезается',
+    mb_strlen($longLabel) <= 64 && str_ends_with($longLabel, '…') && $longKeyboard['payload']['buttons'][0][0]['payload'] === 'paragraph:15',
+    $longLabel
+);
 $threw = false;
 try {
     Quiz::parse('{"question":"q","options":["a","b"],"correct":[0,1]}');
