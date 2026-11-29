@@ -31,11 +31,13 @@ jobs:
             git checkout deploy
           else
             git checkout --orphan deploy
+            git rm -rf --quiet . || true
           fi
 
       - name: Build clean snapshot
         run: |
-          rsync -a --delete \
+          rsync -a --delete --delete-excluded \
+            --filter='P /.git/' \
             --exclude '.git/' --exclude '.github/' --exclude 'tests/' \
             --exclude 'Dockerfile' --exclude 'docker-compose.yml' --exclude '.dockerignore' \
             --exclude 'README.md' --exclude 'http/' --exclude '.env.example' \
