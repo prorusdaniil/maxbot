@@ -1,0 +1,54 @@
+name: Deploy
+
+# После зелёных тестов на main собирает «чистый» снимок (только рабочие файлы)
+# и коммитит его в ветку `deploy`. Хостинг делает git pull именно из `deploy`.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency: deploy
+
+jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+
+  publish:
+    needs: tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src_repo
+
+      - name: Checkout deploy branch (or create it)
+        run: |
+          git clone "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" deploy_repo
+          cd deploy_repo
+          if git ls-remote --exit-code --heads origin deploy >/dev/null; then
+            git checkout deploy
+          else
+            git checkout --orphan deploy
+          fi
+
+      - name: Build clean snapshot
+        run: |
+          rsync -a --delete \
+            --exclude '.git/' --exclude '.github/' --exclude 'tests/' \
+            --exclude 'Dockerfile' --exclude 'docker-compose.yml' --exclude '.dockerignore' \
+            --exclude 'README.md' --exclude 'http/' --exclude '.env.example' \
+            --exclude 'schema.sql' --exclude '.DS_Store' \
+            src_repo/ deploy_repo/
+          # .gitignore остаётся: он защищает .env на сервере от случайного коммита
+
+      - name: Commit and push
+        working-directory: deploy_repo
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "Нет изменений"; exit 0; fi
+          git commit -m "deploy: ${GITHUB_SHA::7}"
+          git push origin deploy
