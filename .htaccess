@@ -1,7 +1,24 @@
 # Закрывает служебные файлы. По HTTP открыты webhook.php, api.php, admin.php и stats.php.
-<FilesMatch "^(\.env.*|.*\.sql|.*\.md|\.git.*)$">
+<FilesMatch "^(\.env.*|.*\.sql|.*\.md|\.git.*|composer\.(json|lock))$">
     Require all denied
 </FilesMatch>
-<FilesMatch "^(set_webhook|generate_details)\.php$">
+<FilesMatch "^(set_webhook|generate_details|config)\.php$">
     Require all denied
 </FilesMatch>
+
+# Лимиты загрузки PDF. php_value действует только в mod_php; на PHP-FPM (gohost и др.)
+# эти блоки пропускаются, а лимиты берутся из .user.ini.
+<IfModule php_module>
+    php_value upload_max_filesize 64M
+    php_value post_max_size 68M
+    php_value max_execution_time 180
+    php_value max_input_time 180
+    php_value memory_limit 512M
+</IfModule>
+<IfModule php8_module>
+    php_value upload_max_filesize 64M
+    php_value post_max_size 68M
+    php_value max_execution_time 180
+    php_value max_input_time 180
+    php_value memory_limit 512M
+</IfModule>

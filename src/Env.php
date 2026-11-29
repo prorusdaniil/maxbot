@@ -24,6 +24,43 @@ function loadEnvFile(string $path): void
     }
 }
 
+/**
+ * Настройки без переменных контейнера: .env рядом с сайтом, .env на уровень выше
+ * public_html (вне webroot) и необязательный config.php.
+ * Уже заданные переменные окружения не перезаписываются.
+ */
+function loadProjectConfig(): void
+{
+    loadEnvFile(BOT_ROOT . '/.env');
+    if (in_array(basename(BOT_ROOT), ['public_html', 'www', 'httpdocs', 'htdocs', 'web'], true)) {
+        loadEnvFile(dirname(BOT_ROOT) . '/.env');
+    }
+    loadConfigPhp(BOT_ROOT . '/config.php');
+}
+
+/** config.php возвращает массив имя => значение. Удобно, если хостинг прячет файлы с точкой. */
+function loadConfigPhp(string $path): void
+{
+    if (!is_readable($path)) {
+        return;
+    }
+    $config = include $path;
+    if (!is_array($config)) {
+        return;
+    }
+    foreach ($config as $name => $value) {
+        if (!is_string($name) || $name === '' || !is_scalar($value)) {
+            continue;
+        }
+        if (is_bool($value)) {
+            $value = $value ? '1' : '0';
+        }
+        if (getenv($name) === false) {
+            putenv($name . '=' . $value);
+        }
+    }
+}
+
 function env(string $name, ?string $default = null): ?string
 {
     $value = getenv($name);

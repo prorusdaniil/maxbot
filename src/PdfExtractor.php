@@ -2,10 +2,12 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/TextbookParser.php';
+require_once __DIR__ . '/PhpPdfExtractor.php';
 
 /**
- * Достаёт строки PDF через mutool (MuPDF), тот же движок, что у PyMuPDF.
- * У каждой строки есть шрифт, кегль, начертание, цвет и координаты.
+ * Строки PDF: по умолчанию чистый PHP (smalot/pdfparser), без внешних программ.
+ * PDF_EXTRACTOR=mutool или auto использует mutool, если proc_open разрешён и программа есть;
+ * при любой ошибке остаётся чистый PHP.
  */
 final class PdfExtractor
 {
@@ -21,13 +23,38 @@ final class PdfExtractor
         return env('MUTOOL_BIN', 'mutool') ?? 'mutool';
     }
 
-    public function available(): bool
+    /** proc_open в списке disable_functions или функции нет — вызывать её нельзя. */
+    public static function commandEnabled(string $name, ?string $disabled = null): bool
     {
+        if (!function_exists($name)) {
+            return false;
+        }
+        $list = $disabled ?? (string)ini_get('disable_functions');
+        if ($list === '') {
+            return true;
+        }
+        foreach (array_map('trim', explode(',', strtolower($list))) as $item) {
+            if ($item === strtolower($name)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public function mutoolAvailable(): bool
+    {
+        if (!self::commandEnabled('proc_open')) {
+            return false;
+        }
         $binary = $this->binary();
         if (str_contains($binary, '/')) {
             return is_executable($binary);
         }
-        $result = $this->run([$binary, '-v'], 10);
+        try {
+            $result = $this->run([$binary, '-v'], 10);
+        } catch (Throwable) {
+            return false;
+        }
         return $result['code'] === 0 || $result['code'] === 1 || str_contains($result['stderr'] . $result['stdout'], 'mutool');
     }
 
@@ -35,6 +62,22 @@ final class PdfExtractor
      * @return list<PdfLine>
      */
     public function extract(string $pdfPath, ?string $pages = null): array
+    {
+        $mode = strtolower(env('PDF_EXTRACTOR', 'php') ?? 'php');
+        if (($mode === 'mutool' || $mode === 'auto') && $this->mutoolAvailable()) {
+            try {
+                return $this->extractWithMutool($pdfPath, $pages);
+            } catch (TextbookParseException) {
+                // На shared-хостинге mutool может отсутствовать или оборваться: остаётся чистый PHP.
+            }
+        }
+        return (new PhpPdfExtractor())->extract($pdfPath, $pages);
+    }
+
+    /**
+     * @return list<PdfLine>
+     */
+    private function extractWithMutool(string $pdfPath, ?string $pages): array
     {
         if (!is_file($pdfPath)) {
             throw new TextbookParseException('Файл PDF не найден.');
@@ -224,6 +267,9 @@ final class PdfExtractor
      */
     private function run(array $command, int $timeout): array
     {
+        if (!self::commandEnabled('proc_open')) {
+            return ['code' => 127, 'stdout' => '', 'stderr' => 'proc_open отключён'];
+        }
         $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
         if (!is_resource($process)) {
             return ['code' => 127, 'stdout' => '', 'stderr' => 'mutool не запустился'];

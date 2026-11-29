@@ -59,13 +59,40 @@ function runTextbookTests(): void
     }
     check('пример не из этого PDF', $missing);
 
+    check('отключённый proc_open не считается доступным', PdfExtractor::commandEnabled('proc_open', 'exec, proc_open, shell_exec') === false);
+    check('пустой disable_functions не запрещает proc_open', PdfExtractor::commandEnabled('proc_open', '') === function_exists('proc_open'));
+
+    $phpLines = (new PhpPdfExtractor())->extract(dirname(__DIR__) . '/tests/fixtures/mini-book.pdf', '1');
+    check('чистый PHP читает шрифт и кегль', $phpLines !== []
+        && $phpLines[0]->text() === 'From antiquity'
+        && $phpLines[0]->spans[0]->bold()
+        && $phpLines[0]->spans[0]->size >= 17
+        && $phpLines[0]->y0 > 0);
+    $history = dirname(__DIR__) . '/tests/fixtures/history-sample.pdf';
+    if (is_file($history)) {
+        $historyLines = (new PhpPdfExtractor())->extract($history);
+        $historyParsed = (new TextbookParser())->convert($historyLines, 'Древний мир', 'Что такое путь?', 'В глубокой древности', 9);
+        check('чистый PHP находит вопросы и склеивает перенос', $historyParsed['report']['paragraphs'] === 2
+            && $historyParsed['report']['questions'] === 2
+            && $historyParsed['rows'][0]['questions'] === ['Что такое путь?', 'Кто жил на этой земле?']
+            && str_contains($historyParsed['rows'][0]['parts'][0]['text'], 'государство')
+            && $historyParsed['rows'][0]['title'] === '§ 1. Древний мир'
+            && $historyParsed['rows'][1]['title'] === '§ 2. Новый раздел',
+            json_encode($historyParsed['report'], JSON_UNESCAPED_UNICODE));
+        $pageOnly = (new PhpPdfExtractor())->extract($history, '2');
+        check('диапазон страниц в чистом PHP', count($pageOnly) === 2 && $pageOnly[0]->page === 1 && str_contains($pageOnly[0]->text(), 'Новый раздел'));
+    }
+
     $extractor = new PdfExtractor();
-    if ($extractor->available()) {
+    if ($extractor->mutoolAvailable()) {
         $pdf = dirname(__DIR__) . '/tests/fixtures/mini-book.pdf';
         if (!is_file($pdf)) {
             $pdf = textbookWriteMiniPdf();
         }
+        $previousExtractor = getenv('PDF_EXTRACTOR');
+        putenv('PDF_EXTRACTOR=mutool');
         $lines = $extractor->extract($pdf, '1');
+        putenv($previousExtractor === false ? 'PDF_EXTRACTOR' : 'PDF_EXTRACTOR=' . $previousExtractor);
         $last = $lines[array_key_last($lines)];
         check('mutool достаёт текст, шрифт, кегль и координаты', $lines[0]->text() === 'From antiquity'
             && $lines[0]->page === 0
