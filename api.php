@@ -10,7 +10,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit();
 }
 
-// Настройки БД
+// Настройки доступа к БД
 $db_host = 'localhost';
 $db_name = 'books';
 $db_user = 'bookparser';

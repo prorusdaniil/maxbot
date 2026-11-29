@@ -40,8 +40,9 @@ jobs:
             --filter='P /.git/' \
             --exclude '.git/' --exclude '.github/' --exclude 'tests/' \
             --exclude 'Dockerfile' --exclude 'docker-compose.yml' --exclude '.dockerignore' \
-            --exclude 'README.md' --exclude 'http/' --exclude '.env.example' \
-            --exclude 'schema.sql' --exclude '.DS_Store' \
+            --exclude '.env.example' --exclude 'schema.sql' \
+            --exclude 'api.php' --exclude 'set_webhook.php' \
+            --exclude 'http/' --exclude '.DS_Store' \
             src_repo/ deploy_repo/
           # .gitignore остаётся: он защищает .env на сервере от случайного коммита
 
