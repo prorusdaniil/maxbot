@@ -7,6 +7,9 @@ declare(strict_types=1);
  */
 
 require __DIR__ . '/../src/bootstrap.php';
+require __DIR__ . '/../src/AdminAuth.php';
+require __DIR__ . '/../src/Migrator.php';
+require __DIR__ . '/schema.php';
 
 putenv('BOT_LOG_FILE=' . sys_get_temp_dir() . '/maxbot_test.log');
 
@@ -159,7 +162,7 @@ $pdo = new PDO('sqlite::memory:', null, null, [
     PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
 ]);
 $sessions = new Sessions($pdo);
-$sessions->ensureSchema();
+createTestSchema($pdo);
 $api = new FakeApi();
 $books = new FakeBooks();
 $llm = new FakeLlm();
@@ -507,7 +510,7 @@ check('нет ключей — LlmConfigurationError', $threw);
 putenv('DEEPSEEK_API_KEY=k');
 check('DeepSeek по ключу', createLlmClient() instanceof DeepSeekClient);
 $statsDb = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
-(new Sessions($statsDb))->ensureSchema();
+createTestSchema($statsDb);
 $GLOBALS['__db'] = $statsDb;
 setLogUser(9, 'ivan');
 statsLog('quiz', 3, 12, ['input' => 5, 'cached' => 2, 'output' => 1]);
@@ -520,6 +523,76 @@ putenv('STATS_ENABLED');
 setLogUser(null);
 unset($GLOBALS['__db']);
 putenv('DEEPSEEK_API_KEY');
+
+// --- AdminAuth: вход, блокировка, правила пароля ---
+$adminDb = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+createTestSchema($adminDb);
+$adminDb->prepare('INSERT INTO admins (login, password_hash, must_change_password, created_at) VALUES (?, ?, 1, ?)')
+    ->execute(['admin', password_hash('Temp-Pass-1!', PASSWORD_BCRYPT, ['cost' => 4]), '2026-01-01 00:00:00']);
+$auth = new AdminAuth($adminDb);
+$ok = $auth->attempt('admin', 'Temp-Pass-1!', '1.1.1.1');
+check('вход с верным паролем', $ok !== null && $ok['must_change_password'] === 1);
+check('неверный пароль отклоняется', $auth->attempt('admin', 'wrong', '1.1.1.1') === null);
+check('несуществующий логин отклоняется', $auth->attempt('nobody', 'x', '1.1.1.1') === null);
+for ($i = 0; $i < 4; $i++) {
+    $auth->attempt('admin', 'wrong', '2.2.2.' . $i);
+}
+$locked = false;
+try {
+    $auth->attempt('admin', 'Temp-Pass-1!', '9.9.9.9');
+} catch (RuntimeException $e) {
+    $locked = $e->getMessage() === 'locked';
+}
+check('блокировка по логину после серии неудач (даже с другого IP)', $locked);
+check('верный вход сбрасывает счётчик', (function () use ($adminDb): bool {
+    $adminDb->exec('DELETE FROM admin_login_attempts');
+    $a = new AdminAuth($adminDb);
+    $a->attempt('admin', 'bad', '3.3.3.3');
+    $a->attempt('admin', 'Temp-Pass-1!', '3.3.3.3');
+    return (int)$adminDb->query('SELECT COUNT(*) FROM admin_login_attempts')->fetchColumn() === 0;
+})());
+$ipLocked = false;
+$adminDb->exec('DELETE FROM admin_login_attempts');
+for ($i = 0; $i < AdminAuth::MAX_FAILS_PER_IP; $i++) {
+    $auth->attempt('user' . $i, 'x', '4.4.4.4');
+}
+try {
+    $auth->attempt('another', 'x', '4.4.4.4');
+} catch (RuntimeException) {
+    $ipLocked = true;
+}
+check('блокировка по IP', $ipLocked);
+$adminDb->exec('DELETE FROM admin_login_attempts');
+
+$rules = [
+    'короткий' => ['Ab1!xyz', false],
+    'слишком длинный (>72 байт)' => [str_repeat('aB3!', 19), false],
+    'два класса символов, короткий' => ['abcdefghijkl', false],
+    'содержит логин' => ['Admin-Zebra-77-!', false],
+    'частый пароль' => ['Password1234', false],
+    'последовательность' => ['1234567890123456', false],
+    'однообразный' => ['aaaaaaaaaaaaaaaa', false],
+    'хороший (3 класса)' => ['Zebra-Lamp-47x', true],
+    'парольная фраза 16+' => ['correct horse battery', true],
+];
+foreach ($rules as $name => [$password, $expected]) {
+    check("правило пароля: $name", (AdminAuth::validateNewPassword($password, 'admin') === null) === $expected, (string)AdminAuth::validateNewPassword($password, 'admin'));
+}
+check('смена пароля: неверный текущий', $auth->changePassword(1, 'nope', 'Zebra-Lamp-47x', 'Zebra-Lamp-47x') !== null);
+check('смена пароля: повтор не совпадает', $auth->changePassword(1, 'Temp-Pass-1!', 'Zebra-Lamp-47x', 'Zebra-Lamp-47y') !== null);
+check('смена пароля: тот же пароль', $auth->changePassword(1, 'Temp-Pass-1!', 'Temp-Pass-1!', 'Temp-Pass-1!') !== null);
+check('смена пароля: успех', $auth->changePassword(1, 'Temp-Pass-1!', 'Zebra-Lamp-47x', 'Zebra-Lamp-47x') === null);
+$after = $auth->attempt('admin', 'Zebra-Lamp-47x', '5.5.5.5');
+check('новый пароль работает и флаг смены сброшен', $after !== null && $after['must_change_password'] === 0);
+
+// --- Миграции: разбор SQL и применение ---
+$stmts = Migrator::splitStatements("-- комментарий; с точкой\nCREATE TABLE a (x TEXT DEFAULT 'a;b');\n/* c; */ INSERT INTO a VALUES ('it''s;ok');\n");
+check('сплиттер SQL учитывает кавычки и комментарии', count($stmts) === 2 && str_contains($stmts[0], "'a;b'") && str_contains($stmts[1], "'it''s;ok'"), json_encode($stmts));
+$seed = Migrator::splitStatements((string)file_get_contents(__DIR__ . '/../migrations/0003_admins.sql'));
+check('миграция admins разбирается на 4 выражения', count($seed) === 4, (string)count($seed));
+$files = (new Migrator($adminDb, __DIR__ . '/../migrations'))->files();
+check('миграции пронумерованы по порядку', array_keys($files) === ['0001_baseline', '0002_stats_token_columns', '0003_admins'], json_encode(array_keys($files)));
+check('раннер миграций разрешён в CLI', migrationsRunAllowed() === true);
 
 echo $failures === 0 ? "\nВсе проверки пройдены\n" : "\nПровалено: $failures\n";
 exit($failures === 0 ? 0 : 1);

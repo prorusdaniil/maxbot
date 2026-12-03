@@ -1,7 +1,10 @@
-# Закрывает от прямого доступа по HTTP всё, кроме webhook.php и api.php.
+# Закрывает от прямого доступа по HTTP служебные файлы и каталоги; публичны webhook.php, api.php и dashboard/.
+Options -Indexes
 <FilesMatch "^(\.env.*|.*\.sql|.*\.md|\.git.*)$">
     Require all denied
 </FilesMatch>
 <FilesMatch "^(set_webhook|generate_details)\.php$">
     Require all denied
 </FilesMatch>
+# Служебные каталоги закрыты и отдельными .htaccess (bin/, migrations/), и здесь.
+RedirectMatch 404 ^/(?:.*/)?(?:bin|migrations|src|logs|config|prompts|tests|certs)/

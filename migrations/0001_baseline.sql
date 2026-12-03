@@ -1,9 +1,4 @@
--- Структура БД бота. Файл можно применять повторно.
--- bot_sessions и stats создаются автоматически при первом запросе к webhook.php;
--- этот файл нужен, если у пользователя БД нет права CREATE.
-
-SET NAMES utf8mb4;
-
+-- Базовая схема (идемпотентна: на уже работающей БД ничего не меняет).
 CREATE TABLE IF NOT EXISTS `books` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `title` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,

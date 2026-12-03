@@ -1,12 +1,7 @@
 <?php
-// Отключаем вывод предупреждений для чистой работы (можно включить при отладке)
-error_reporting(E_ALL & ~E_NOTICE & ~E_WARNING);
-
-require __DIR__ . '/src/bootstrap.php';
-
-function h(string $value): string
-{
-    return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+if (!defined('DASHBOARD_BOOT')) {
+    http_response_code(404);
+    exit;
 }
 
 $period = $_GET['period'] ?? 'all';
@@ -58,38 +53,12 @@ try {
 
 function buildFilterUrl(string $period, string $status): string
 {
-    return '?' . http_build_query(['period' => $period, 'status' => $status]);
+    return '?' . http_build_query(['page' => 'feedback', 'period' => $period, 'status' => $status]);
 }
 ?>
-<!DOCTYPE html>
-<html lang="ru">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Дашборд Отзывов</title>
-    <link rel="icon" href="data:,">
-    <script src="https://cdn.tailwindcss.com"></script>
-    <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
-    </style>
-</head>
-<body class="bg-slate-50 text-slate-800 antialiased">
-    <div class="min-h-screen flex flex-col">
-        <!-- Шапка и Навигация -->
-        <header class="bg-indigo-700 shadow-md">
-            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col lg:flex-row justify-between items-center gap-4">
-                <div class="flex items-center gap-4">
-                    <h1 class="text-2xl font-bold text-white flex items-center gap-2">
-                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"></path>
-                        </svg>
-                        Дашборд Отзывов
-                    </h1>
-                    <a href="stats.php" class="text-xs font-medium text-indigo-100 hover:text-white bg-indigo-800/70 hover:bg-indigo-800 px-3 py-1.5 rounded-md transition-colors">
-                        Статистика API →
-                    </a>
-                </div>
-                <div class="flex flex-wrap items-center justify-center gap-3">
+<div class="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 mb-8">
+    <h1 class="text-2xl font-bold text-slate-800">Отзывы пользователей</h1>
+    <div class="flex flex-wrap items-center justify-center gap-3">
                     <nav class="flex flex-wrap gap-1 bg-indigo-800 p-1 rounded-lg">
                         <?php foreach (['all' => 'Всё время', '1' => '1 день', '7' => '7 дней', '30' => '30 дней', 'month' => 'С 1-го числа'] as $key => $label): ?>
                             <a href="<?= h(buildFilterUrl($key, $statusFilter)) ?>"
@@ -107,11 +76,9 @@ function buildFilterUrl(string $period, string $status): string
                         <?php endforeach; ?>
                     </nav>
                 </div>
-            </div>
-        </header>
+</div>
+<div>
 
-        <!-- Основной Контент -->
-        <main class="flex-grow max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 w-full">
             <?php if ($dbError !== null): ?>
                 <div class="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl p-4 mb-6 text-sm">
                     <?= h($dbError) ?>
@@ -188,13 +155,5 @@ function buildFilterUrl(string $period, string $status): string
                     </table>
                 </div>
             </div>
-        </main>
-
-        <footer class="bg-white border-t border-slate-200 py-6 mt-auto">
-            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center text-sm text-slate-500">
-                Отзывы пользователей бота · <?= h($periodLabel) ?>
-            </div>
-        </footer>
-    </div>
-</body>
-</html>
+        <p class="mt-8 text-center text-sm text-slate-500">Отзывы пользователей бота · <?= h($periodLabel) ?></p>
+</div>

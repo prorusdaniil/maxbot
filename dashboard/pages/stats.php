@@ -1,8 +1,8 @@
 <?php
-// Отключаем вывод предупреждений для чистой работы (можно включить при отладке)
-error_reporting(E_ALL & ~E_NOTICE & ~E_WARNING);
-
-require __DIR__ . '/src/bootstrap.php';
+if (!defined('DASHBOARD_BOOT')) {
+    http_response_code(404);
+    exit;
+}
 
 // ---------------------------------------------------------
 // ОБРАБОТКА ФИЛЬТРОВ ПО ВРЕМЕНИ
@@ -163,38 +163,16 @@ $unique_users = count($user_stats);
 $top_feature = !empty($feature_stats) ? $feature_stats[0]['feature'] : '-';
 
 ?>
-<!DOCTYPE html>
-<html lang="ru">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Статистика Использования API</title>
-    <link rel="icon" href="data:,">
-    <script src="https://cdn.tailwindcss.com"></script>
-    <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
-    </style>
-</head>
-<body class="bg-slate-50 text-slate-800 antialiased">
-    <div class="min-h-screen flex flex-col">
-        <!-- Шапка и Навигация -->
-        <header class="bg-indigo-700 shadow-md">
-            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row justify-between items-center">
-                <h1 class="text-2xl font-bold text-white mb-4 sm:mb-0 flex items-center gap-2">
-                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"></path></svg>
-                    Дашборд Статистики
-                </h1>
-                <nav class="flex flex-wrap gap-2 bg-indigo-800 p-1 rounded-lg">
-                    <a href="?period=1" class="<?= $period === '1' ? 'bg-indigo-600 text-white shadow' : 'text-indigo-100 hover:text-white hover:bg-indigo-700' ?> px-4 py-2 rounded-md text-sm font-medium transition-all">1 день</a>
-                    <a href="?period=7" class="<?= $period === '7' ? 'bg-indigo-600 text-white shadow' : 'text-indigo-100 hover:text-white hover:bg-indigo-700' ?> px-4 py-2 rounded-md text-sm font-medium transition-all">7 дней</a>
-                    <a href="?period=30" class="<?= $period === '30' ? 'bg-indigo-600 text-white shadow' : 'text-indigo-100 hover:text-white hover:bg-indigo-700' ?> px-4 py-2 rounded-md text-sm font-medium transition-all">30 дней</a>
-                    <a href="?period=month" class="<?= $period === 'month' ? 'bg-indigo-600 text-white shadow' : 'text-indigo-100 hover:text-white hover:bg-indigo-700' ?> px-4 py-2 rounded-md text-sm font-medium transition-all">С 1-го числа</a>
-                </nav>
-            </div>
-        </header>
+<div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-8">
+    <h1 class="text-2xl font-bold text-slate-800">Статистика использования API</h1>
+    <nav class="flex flex-wrap gap-1 bg-indigo-800 p-1 rounded-lg">
+        <?php foreach (['1' => '1 день', '7' => '7 дней', '30' => '30 дней', 'month' => 'С 1-го числа'] as $key => $label): ?>
+            <a href="?page=stats&amp;period=<?= h((string)$key) ?>" class="<?= $period === (string)$key ? 'bg-indigo-600 text-white shadow' : 'text-indigo-100 hover:text-white hover:bg-indigo-700' ?> px-4 py-2 rounded-md text-sm font-medium transition-all"><?= h($label) ?></a>
+        <?php endforeach; ?>
+    </nav>
+</div>
+<div>
 
-        <!-- Основной Контент -->
-        <main class="flex-grow max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 w-full">
             <!-- Карточки Основных Показателей -->
             <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-10 flex items-center justify-between">
                 <span class="text-slate-500 text-xs font-bold uppercase tracking-wider">Общие расходы</span>
@@ -257,13 +235,5 @@ $top_feature = !empty($feature_stats) ? $feature_stats[0]['feature'] : '-';
                 }, $user_stats_by_tokens)) ?>
             </div>
             
-        </main>
-        
-        <footer class="bg-white border-t border-slate-200 py-6 mt-auto">
-            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center text-sm text-slate-500">
-                Сводка данных сгенерирована на основе логов <?= $period_label ?>
-            </div>
-        </footer>
-    </div>
-</body>
-</html>
+        <p class="mt-8 text-center text-sm text-slate-500">Сводка данных сгенерирована на основе логов <?= h($period_label) ?></p>
+</div>

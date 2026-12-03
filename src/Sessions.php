@@ -85,66 +85,6 @@ final class Sessions
         return new self($pdo);
     }
 
-    /** Создаёт таблицу, если её нет (то же самое делает schema.sql). */
-    public function ensureSchema(): void
-    {
-        $suffix = $this->isMysql() ? ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4' : '';
-        $this->pdo->exec(
-            'CREATE TABLE IF NOT EXISTS bot_sessions (
-                user_id BIGINT NOT NULL PRIMARY KEY,
-                data LONGTEXT NOT NULL,
-                updated_at INT NOT NULL
-            )' . $suffix
-        );
-        $this->pdo->exec(
-            'CREATE TABLE IF NOT EXISTS stats (
-                created_at DATETIME NOT NULL,
-                user_id BIGINT NOT NULL,
-                user_name VARCHAR(255) NULL,
-                book_id INT NULL,
-                paragraph_id INT NULL,
-                feature VARCHAR(32) NOT NULL,
-                input_tokens INT NOT NULL DEFAULT 0,
-                cached_tokens INT NOT NULL DEFAULT 0,
-                output_tokens INT NOT NULL DEFAULT 0
-            )' . $suffix
-        );
-        foreach (['input_tokens', 'cached_tokens', 'output_tokens'] as $column) {
-            try {
-                $this->pdo->exec("ALTER TABLE stats ADD COLUMN $column INT NOT NULL DEFAULT 0");
-            } catch (PDOException $e) {
-                // колонка уже есть
-            }
-        }
-        try {
-            // Старые строки хранили только сумму: переносим её во входящие, затем убираем колонку.
-            $this->pdo->exec('UPDATE stats SET input_tokens = tokens_used WHERE input_tokens = 0 AND cached_tokens = 0 AND output_tokens = 0');
-            $this->pdo->exec('ALTER TABLE stats DROP COLUMN tokens_used');
-        } catch (PDOException $e) {
-            // колонки уже нет
-        }
-        $feedbackSql = $this->isMysql()
-            ? 'CREATE TABLE IF NOT EXISTS feedback (
-                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-                user_id BIGINT NOT NULL,
-                user_name VARCHAR(255) NULL,
-                text TEXT NOT NULL,
-                resolved TINYINT(1) NOT NULL DEFAULT 0,
-                created_at DATETIME NOT NULL,
-                KEY user_created (user_id, created_at),
-                KEY resolved_created (resolved, created_at)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
-            : 'CREATE TABLE IF NOT EXISTS feedback (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                user_name TEXT NULL,
-                text TEXT NOT NULL,
-                resolved INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
-            )';
-        $this->pdo->exec($feedbackSql);
-    }
-
     public function pdo(): PDO
     {
         return $this->pdo;

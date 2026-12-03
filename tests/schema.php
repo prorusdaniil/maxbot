@@ -1,0 +1,21 @@
+<?php
+declare(strict_types=1);
+
+/** Минимальная SQLite-схема для тестов (боевая схема — в migrations/). */
+function createTestSchema(PDO $pdo): void
+{
+    $pdo->exec('CREATE TABLE bot_sessions (user_id INTEGER PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL)');
+    $pdo->exec('CREATE TABLE stats (
+        created_at TEXT NOT NULL, user_id INTEGER NOT NULL, user_name TEXT NULL, book_id INTEGER NULL, paragraph_id INTEGER NULL,
+        feature TEXT NOT NULL, input_tokens INTEGER NOT NULL DEFAULT 0, cached_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0
+    )');
+    $pdo->exec('CREATE TABLE feedback (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, user_name TEXT NULL, text TEXT NOT NULL,
+        resolved INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+    )');
+    $pdo->exec('CREATE TABLE admins (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, login TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
+        must_change_password INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+    )');
+    $pdo->exec('CREATE TABLE admin_login_attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, ip TEXT NOT NULL, login TEXT NOT NULL, created_at TEXT NOT NULL)');
+}
