@@ -1,0 +1,2 @@
+# Миграции не должны отдаваться по HTTP.
+Require all denied

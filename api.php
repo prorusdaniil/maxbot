@@ -1,27 +1,24 @@
 <?php
-// CORS заголовки для Canvas
+require __DIR__ . '/src/bootstrap.php';
+ini_set('display_errors', '0');
+
+// CORS для чтения данных (Canvas); ключ передаётся только заголовком X-API-Key
 header("Access-Control-Allow-Origin: *");
 header("Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS");
-header("Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key");
+header("Access-Control-Allow-Headers: Content-Type, X-API-Key");
 header("Content-Type: application/json; charset=UTF-8");
+header("X-Content-Type-Options: nosniff");
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
     exit();
 }
 
-// Настройки доступа к БД
-$db_host = 'localhost';
-$db_name = 'books';
-$db_user = 'bookparser';
-$db_pass = 'U9ikzkULjz@3%v6i';
-
+// Подключение к БД: параметры DB_* из .env (как у бота)
 try {
-    $pdo = new PDO("mysql:host=$db_host;dbname=$db_name;charset=utf8mb4", $db_user, $db_pass, [
-        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC
-    ]);
-} catch (PDOException $e) {
+    $pdo = db();
+} catch (Throwable $e) {
+    logException('api.php: нет подключения к БД', $e);
     http_response_code(500);
     echo json_encode(["error" => "Database connection failed"]);
     exit();
@@ -31,11 +28,11 @@ $request_method = $_SERVER["REQUEST_METHOD"];
 $uri = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 $uri = explode('/', trim($uri, '/'));
 
-// --- ПРОВЕРКА API КЛЮЧА (только для изменения данных) ---
-$valid_api_key = 'bkXnvV3SA70yOL8nxQdcpNWRHGhk2Qwj4Y';
+// --- ПРОВЕРКА API КЛЮЧА (только для изменения данных); ключ задаётся в .env как API_KEY ---
 if (in_array($request_method, ['POST', 'PUT', 'DELETE'])) {
-    $provided_key = $_SERVER['HTTP_X_API_KEY'] ?? '';
-    if ($provided_key !== $valid_api_key) {
+    $valid_api_key = (string)env('API_KEY', '');
+    $provided_key = (string)($_SERVER['HTTP_X_API_KEY'] ?? '');
+    if ($valid_api_key === '' || !hash_equals($valid_api_key, $provided_key)) {
         http_response_code(401);
         echo json_encode(["error" => "Unauthorized: Invalid API Key"]);
         exit();

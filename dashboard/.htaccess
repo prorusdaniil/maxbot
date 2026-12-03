@@ -1,0 +1,7 @@
+# Внутренние файлы дашборда доступны только через index.php / login.php.
+<FilesMatch "^(bootstrap|layout|pages|common_passwords)\.php$">
+    Require all denied
+</FilesMatch>
+<IfModule mod_autoindex.c>
+    Options -Indexes
+</IfModule>

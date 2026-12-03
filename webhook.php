@@ -65,13 +65,6 @@ botLog('info', 'Получено обновление ' . ($update['update_type'
 
 try {
     $sessions = Sessions::fromEnv();
-    try {
-        $sessions->ensureSchema();
-    } catch (PDOException $e) {
-        // Нет прав на CREATE: таблицу нужно создать вручную из schema.sql.
-        logException('Не удалось создать таблицу bot_sessions', $e);
-    }
-
     $bot = new Bot(MaxApi::fromEnv(), Books::fromEnv(), $sessions, 'createLlmClient');
     $bot->handleUpdate($update);
 } catch (Throwable $e) {

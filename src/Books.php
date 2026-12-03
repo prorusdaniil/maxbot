@@ -38,12 +38,42 @@ class Books
     ) {
     }
 
+    /**
+     * Базовый URL собственного сайта: APP_URL из .env, иначе по текущему HTTP-запросу
+     * (вебхук уже проверен секретом). Вне HTTP и без APP_URL возвращает null.
+     */
+    public static function appBaseUrl(): ?string
+    {
+        $configured = env('APP_URL');
+        if ($configured !== null && $configured !== '') {
+            return rtrim($configured, '/');
+        }
+        $host = (string)($_SERVER['HTTP_HOST'] ?? '');
+        if ($host === '' || !preg_match('/^[A-Za-z0-9.-]+(:\d{1,5})?$/', $host)) {
+            return null;
+        }
+        $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+            || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+        $dir = rtrim(str_replace('\\', '/', dirname((string)($_SERVER['SCRIPT_NAME'] ?? '/'))), '/');
+        return ($https ? 'https' : 'http') . '://' . $host . $dir;
+    }
+
     public static function fromEnv(): self
     {
+        $base = self::appBaseUrl();
+        if ($base !== null) {
+            $defaults = [$base . '/api.php', $base . '/api.php/books', $base . '/api.php/random-fact'];
+        } else {
+            $defaults = [
+                'https://counters.goweb.kz/book-parser/api.php',
+                'https://counters.goweb.kz/book-parser/api/books',
+                'https://counters.goweb.kz/book-parser/api/random-fact',
+            ];
+        }
         return new self(
-            rtrim(env('BOOK_API_URL', 'https://counters.goweb.kz/book-parser/api.php'), '/'),
-            env('BOOKS_API_URL', 'https://counters.goweb.kz/book-parser/api/books'),
-            env('RANDOM_FACT_API_URL', 'https://counters.goweb.kz/book-parser/api/random-fact')
+            rtrim(env('BOOK_API_URL', $defaults[0]), '/'),
+            env('BOOKS_API_URL', $defaults[1]),
+            env('RANDOM_FACT_API_URL', $defaults[2])
         );
     }
 
