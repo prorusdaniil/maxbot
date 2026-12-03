@@ -41,42 +41,7 @@ switch ($period) {
 }
 
 // ---------------------------------------------------------
-// ОБРАБОТКА ПЕРЕКЛЮЧЕНИЯ СТАТУСА RESOLVED
-// ---------------------------------------------------------
-if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
-    $isAjax = ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'XMLHttpRequest'
-        || str_contains((string)($_SERVER['HTTP_ACCEPT'] ?? ''), 'application/json');
-    $id = isset($_POST['id']) && ctype_digit((string)$_POST['id']) ? (int)$_POST['id'] : 0;
-    $resolved = ($_POST['resolved'] ?? '0') === '1';
-
-    try {
-        $repo = Feedback::fromEnv();
-        $updated = $repo->setResolved($id, $resolved);
-        if (!$updated) {
-            throw new RuntimeException("Отзыв #$id не найден");
-        }
-        if ($isAjax) {
-            header('Content-Type: application/json; charset=utf-8');
-            echo json_encode(['ok' => true, 'id' => $id, 'resolved' => $resolved, 'counts' => $repo->counts($since)]);
-            exit;
-        }
-    } catch (Throwable $e) {
-        logException('Не удалось обновить статус отзыва', $e);
-        if ($isAjax) {
-            http_response_code(500);
-            header('Content-Type: application/json; charset=utf-8');
-            echo json_encode(['ok' => false, 'error' => 'Не удалось обновить статус отзыва']);
-            exit;
-        }
-    }
-
-    $redirectQuery = http_build_query(['period' => $period, 'status' => $statusFilter]);
-    header('Location: feedback.php?' . $redirectQuery, true, 303);
-    exit;
-}
-
-// ---------------------------------------------------------
-// ЧТЕНИЕ ОТЗЫВОВ И СЧЁТЧИКОВ
+// ЧТЕНИЕ ОТЗЫВОВ И СЧЁТЧИКОВ (ТОЛЬКО ПРОСМОТР, БЕЗ ИЗМЕНЕНИЯ БД)
 // ---------------------------------------------------------
 $counts = ['total' => 0, 'open' => 0, 'resolved' => 0];
 $reviews = [];
@@ -205,19 +170,16 @@ function buildFilterUrl(string $period, string $status): string
                                         </td>
                                         <td class="px-6 py-4 text-sm text-slate-800 align-top max-w-xl whitespace-pre-wrap break-words"><?= h($review['text']) ?></td>
                                         <td class="px-6 py-4 whitespace-nowrap text-right text-sm align-top">
-                                            <form method="POST" action="<?= h(buildFilterUrl($period, $statusFilter)) ?>" class="inline-flex items-center justify-end gap-2.5">
-                                                <input type="hidden" name="id" value="<?= $review['id'] ?>">
-                                                <input type="hidden" name="resolved" value="<?= $review['resolved'] ? '0' : '1' ?>">
-                                                <span data-badge="<?= $review['id'] ?>" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium <?= $review['resolved'] ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800' ?>">
+                                            <div class="inline-flex items-center justify-end gap-2.5">
+                                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium <?= $review['resolved'] ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800' ?>">
                                                     <?= $review['resolved'] ? 'Решено' : 'Открыт' ?>
                                                 </span>
-                                                <label class="inline-flex items-center cursor-pointer" title="Отметить как resolved">
-                                                    <input type="checkbox"
-                                                           class="w-5 h-5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
-                                                           data-toggle-resolved="<?= $review['id'] ?>"
-                                                           <?= $review['resolved'] ? 'checked' : '' ?>>
-                                                </label>
-                                            </form>
+                                                <input type="checkbox"
+                                                       disabled
+                                                       aria-label="Resolved"
+                                                       class="w-4 h-4 rounded border-slate-300 text-indigo-600 opacity-75 cursor-default"
+                                                       <?= $review['resolved'] ? 'checked' : '' ?>>
+                                            </div>
                                         </td>
                                     </tr>
                                 <?php endforeach; ?>
@@ -234,59 +196,5 @@ function buildFilterUrl(string $period, string $status): string
             </div>
         </footer>
     </div>
-
-    <script>
-        document.querySelectorAll('[data-toggle-resolved]').forEach(function (checkbox) {
-            checkbox.addEventListener('change', async function () {
-                const id = checkbox.getAttribute('data-toggle-resolved');
-                const nextResolved = checkbox.checked;
-                const form = checkbox.closest('form');
-                const row = document.querySelector('[data-review-row="' + id + '"]');
-                const badge = document.querySelector('[data-badge="' + id + '"]');
-                checkbox.disabled = true;
-
-                try {
-                    const body = new URLSearchParams({ id: id, resolved: nextResolved ? '1' : '0' });
-                    const resp = await fetch(form.getAttribute('action'), {
-                        method: 'POST',
-                        headers: {
-                            'X-Requested-With': 'XMLHttpRequest',
-                            'Accept': 'application/json',
-                            'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'
-                        },
-                        body: body.toString()
-                    });
-                    const data = await resp.json();
-                    if (!resp.ok || !data.ok) {
-                        throw new Error(data.error || 'Ошибка обновления');
-                    }
-
-                    if (badge) {
-                        badge.textContent = data.resolved ? 'Решено' : 'Открыт';
-                        badge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium '
-                            + (data.resolved ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800');
-                    }
-                    if (row) {
-                        row.classList.toggle('bg-slate-50/70', !!data.resolved);
-                    }
-                    const hiddenResolved = form.querySelector('input[name="resolved"]');
-                    if (hiddenResolved) {
-                        hiddenResolved.value = data.resolved ? '0' : '1';
-                    }
-                    if (data.counts) {
-                        const fmt = new Intl.NumberFormat('ru-RU');
-                        document.getElementById('count-total').textContent = fmt.format(data.counts.total).replace(/\u00a0/g, ' ');
-                        document.getElementById('count-open').textContent = fmt.format(data.counts.open).replace(/\u00a0/g, ' ');
-                        document.getElementById('count-resolved').textContent = fmt.format(data.counts.resolved).replace(/\u00a0/g, ' ');
-                    }
-                } catch (err) {
-                    checkbox.checked = !nextResolved;
-                    alert('Не удалось сохранить изменение статуса. Попробуйте обновить страницу.');
-                } finally {
-                    checkbox.disabled = false;
-                }
-            });
-        });
-    </script>
 </body>
 </html>
