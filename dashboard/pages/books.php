@@ -105,4 +105,5 @@ $initialBook = (int)($_GET['book'] ?? 0);
         </div>
     </section>
 </div>
+<script src="assets/dash.js?v=<?= (int)@filemtime(__DIR__ . '/../assets/dash.js') ?>"></script>
 <script src="assets/book-editor.js?v=<?= (int)@filemtime(__DIR__ . '/../assets/book-editor.js') ?>"></script>

@@ -4,6 +4,8 @@ declare(strict_types=1);
 /** CRUD книг и параграфов для дашборда (вопросы и части хранятся JSON-ом в paragraphs). */
 final class BooksRepo
 {
+    use Transactional;
+
     public function __construct(private readonly PDO $pdo)
     {
     }
@@ -217,22 +219,5 @@ final class BooksRepo
             throw new InvalidArgumentException("$label: от 1 до 255 символов.");
         }
         return $title;
-    }
-
-    /** Выполняет $fn в транзакции (вложенный вызов использует внешнюю). */
-    private function transaction(callable $fn): mixed
-    {
-        if ($this->pdo->inTransaction()) {
-            return $fn();
-        }
-        $this->pdo->beginTransaction();
-        try {
-            $result = $fn();
-            $this->pdo->commit();
-            return $result;
-        } catch (Throwable $e) {
-            $this->pdo->rollBack();
-            throw $e;
-        }
     }
 }
