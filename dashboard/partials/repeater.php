@@ -6,7 +6,7 @@ if (!defined('DASHBOARD_BOOT')) {
 require_once __DIR__ . '/ui.php';
 
 /**
- * Редактируемый список строк: «+ добавить», «×» у каждой строки. Поведение — в assets/book-editor.js (data-repeater).
+ * Редактируемый список строк: «+ добавить», «×» у каждой строки. Поведение — Dash.Repeater в assets/dash.js (data-repeater).
  * Поля: [ключ => ['input'|'textarea', placeholder]]. Ключ '' — одно скалярное поле (список строк).
  */
 function renderRepeater(string $name, string $label, string $addLabel, array $fields): void

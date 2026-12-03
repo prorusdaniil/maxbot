@@ -24,4 +24,8 @@ function createTestSchema(PDO $pdo): void
         title TEXT NOT NULL, parts TEXT NOT NULL, questions TEXT NOT NULL, created_at TEXT NULL, has_video INTEGER NOT NULL DEFAULT 0
     )');
     $pdo->exec('CREATE TABLE paragraph_details (id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER NOT NULL, paragraph_id INTEGER NOT NULL, summary TEXT NULL, answers TEXT NULL, main_points TEXT NULL)');
+    $pdo->exec('CREATE TABLE local_celebrities (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NULL, subcategory TEXT NOT NULL, name TEXT NOT NULL,
+        years TEXT NULL, known_for TEXT NULL, fact TEXT NULL, tags TEXT NULL
+    )');
 }

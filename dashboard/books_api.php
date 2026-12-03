@@ -5,47 +5,12 @@ declare(strict_types=1);
  * JSON-эндпоинт управления книгами для дашборда: сессия админа + CSRF в заголовке X-CSRF.
  * Вся логика — в BooksRepo и src/Pdf/*; здесь только разбор запроса и ответ.
  */
-define('DASHBOARD_BOOT', true);
-require __DIR__ . '/bootstrap.php';
+require __DIR__ . '/api_boot.php';
 require_once __DIR__ . '/../src/Pdf/PdfBookParser.php';
 require_once __DIR__ . '/../src/Pdf/PurePhpSource.php';
 require_once __DIR__ . '/../src/Pdf/ExternalToolSource.php';
 
-header('Content-Type: application/json; charset=utf-8');
-
-function reply(array $data, int $status = 200): never
-{
-    http_response_code($status);
-    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
-    exit;
-}
-
-function fail(string $message, int $status = 422): never
-{
-    reply(['error' => $message], $status);
-}
-
-try {
-    $admin = AdminSession::current(new AdminAuth(db()));
-    if ($admin === null) {
-        fail('Сессия истекла, войдите заново.', 401);
-    }
-    if ($admin['must_change_password'] === 1) {
-        fail('Сначала смените временный пароль.', 403);
-    }
-    if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-        fail('Метод не поддерживается.', 405);
-    }
-    if (!AdminSession::csrfValid($_SERVER['HTTP_X_CSRF'] ?? null)) {
-        fail('Сессия устарела, обновите страницу.', 403);
-    }
-
-    $isMultipart = str_starts_with((string)($_SERVER['CONTENT_TYPE'] ?? ''), 'multipart/form-data');
-    $in = $isMultipart ? $_POST : (json_decode((string)file_get_contents('php://input'), true) ?: []);
-    if (!is_array($in)) {
-        fail('Некорректный запрос.', 400);
-    }
-    $action = (string)($in['action'] ?? '');
+apiRun('Дашборд: ошибка управления книгами', function (array $in, string $action): never {
     $repo = BooksRepo::fromEnv();
 
     switch ($action) {
@@ -110,9 +75,4 @@ try {
         default:
             fail('Неизвестное действие.', 400);
     }
-} catch (InvalidArgumentException $e) {
-    fail($e->getMessage());
-} catch (Throwable $e) {
-    logException('Дашборд: ошибка управления книгами', $e);
-    fail('Внутренняя ошибка сервера.', 500);
-}
+});

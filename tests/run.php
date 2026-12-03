@@ -644,6 +644,68 @@ $repo->deleteBook($imported);
 check('удаление книги убирает параграфы', $repo->getBook($imported) === null && $repo->getParagraphs($imported) === []);
 check('список книг со счётчиком параграфов', array_column($repo->listBooks(), 'paragraphs', 'id')[$bookId] === 1);
 
+// --- DetailsRepo: LLM-данные параграфа ---
+$details = new DetailsRepo($booksDb);
+$db1 = $repo->createBook('Для details');
+$repo->saveParagraph($db1, ['paragraph_id' => 1, 'title' => 'П1', 'parts' => [], 'questions' => ['в1', 'в2']]);
+$repo->saveParagraph($db1, ['paragraph_id' => 2, 'title' => 'П2', 'parts' => [], 'questions' => []]);
+check('details: записи нет — null', $details->get($db1, 1) === null);
+check('details: параграфы с признаком заполненности', array_column($details->listParagraphs($db1), 'has_details', 'paragraph_id') === [1 => false, 2 => false]
+    && $details->listParagraphs($db1)[0]['questions'] === ['в1', 'в2']);
+$details->save($db1, 1, '  Пересказ ', ['т1', ' ', 'т2'], ['о1', 'о2']);
+check('details: создание с очисткой пустых', $details->get($db1, 1) === ['summary' => 'Пересказ', 'main_points' => ['т1', 'т2'], 'answers' => ['о1', 'о2']]);
+$details->save($db1, 1, 'Новый', ['т'], []);
+check('details: обновление без дубля строки', $details->get($db1, 1) === ['summary' => 'Новый', 'main_points' => ['т'], 'answers' => []]
+    && (int)$booksDb->query("SELECT COUNT(*) FROM paragraph_details WHERE book_id = $db1")->fetchColumn() === 1);
+$raw = $booksDb->query("SELECT main_points FROM paragraph_details WHERE book_id = $db1")->fetchColumn();
+check('details: формат совместим с ботом', Books::parseFeatureText(['main_points' => json_decode($raw, true)], 'main_points', true) === '1. т');
+check('details: заполненность в списке', array_column($details->listParagraphs($db1), 'has_details', 'paragraph_id') === [1 => true, 2 => false]);
+check('details: пустое сохранение удаляет запись', $details->save($db1, 1, ' ', [' '], []) === false && $details->get($db1, 1) === null);
+try {
+    $details->save($db1, 99, 'x', [], []);
+    check('details: несуществующий параграф отклоняется', false);
+} catch (InvalidArgumentException) {
+    check('details: несуществующий параграф отклоняется', true);
+}
+
+// --- FactsRepo: случайные факты и CSV-импорт ---
+$factsDb = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+createTestSchema($factsDb);
+$facts = new FactsRepo($factsDb);
+$fid = $facts->save(['category' => ' Наука ', 'subcategory' => 'Физика', 'name' => 'Ньютон', 'years' => '1643-1727', 'fact' => 'Яблоко']);
+$facts->save(['id' => $fid, 'category' => 'Наука', 'subcategory' => 'Физика', 'name' => 'Исаак Ньютон', 'fact' => 'Яблоко']);
+$one = $facts->list();
+check('факты: создание и обновление', $one['total'] === 1 && $one['rows'][0]['name'] === 'Исаак Ньютон' && $one['rows'][0]['category'] === 'Наука' && $one['rows'][0]['tags'] === '');
+try {
+    $facts->save(['category' => 'А', 'subcategory' => '', 'name' => 'Б']);
+    check('факты: обязательные поля', false);
+} catch (InvalidArgumentException) {
+    check('факты: обязательные поля', $facts->list()['total'] === 1);
+}
+check('факты: поиск по подстроке, % и _ не шаблоны', $facts->list('Исаак')['total'] === 1 && $facts->list('%')['total'] === 0 && $facts->list('_')['total'] === 0);
+check('факты: фильтр по категории', $facts->list('', 'Наука')['total'] === 1 && $facts->list('', 'Другая')['total'] === 0 && $facts->list()['categories'] === ['Наука']);
+$csv = "\xEF\xBB\xBFcategory;subcategory;name;years;known_for;fact;tags;extra\r\n\"Спорт\";\"Футбол\";\"Пеле; Эдсон\";1940;;\"Факт, с запятой\";т;x\r\n\r\nИскусство;Музыка;Моцарт;;;;;\r\n";
+$parsed = FactsRepo::parseCsv($csv);
+check('csv: BOM, «;», кавычки, пустые строки, лишние колонки', count($parsed) === 2 && $parsed[0]['name'] === 'Пеле; Эдсон' && $parsed[0]['fact'] === 'Факт, с запятой' && $parsed[1]['_line'] === 4);
+check('csv: разделитель «,»', FactsRepo::parseCsv("category,subcategory,name\nА,Б,В\n")[0]['name'] === 'В');
+try {
+    FactsRepo::parseCsv("category,name\nА,Б\n");
+    check('csv: нет обязательной колонки', false);
+} catch (InvalidArgumentException $e) {
+    check('csv: нет обязательной колонки', str_contains($e->getMessage(), 'subcategory'));
+}
+check('csv-импорт добавляет строки', $facts->importRows($parsed) === 2 && $facts->list()['total'] === 3);
+try {
+    $facts->importRows(FactsRepo::parseCsv("category,subcategory,name\nА,Б,В\nА,,Г\n"), true);
+    check('csv-импорт с плохой строкой падает', false);
+} catch (InvalidArgumentException $e) {
+    check('csv-импорт откатывается целиком (в т.ч. очистка при replace)', str_contains($e->getMessage(), 'Строка 3') && $facts->list()['total'] === 3 && !$factsDb->inTransaction(), $e->getMessage());
+}
+$facts->importRows(FactsRepo::parseCsv("category,subcategory,name\nА,Б,В\n"), true);
+check('csv-импорт в режиме замены', $facts->list()['total'] === 1 && $facts->list()['rows'][0]['name'] === 'В');
+$facts->delete($facts->list()['rows'][0]['id']);
+check('факты: удаление', $facts->list()['total'] === 0);
+
 // --- Разбор PDF: страницы, склейка, источник стилей и парсер по образцам ---
 check('диапазон страниц 1,3,5-6', PdfPages::select('1,3,5-6', 10) === [0, 2, 4, 5]);
 try {
