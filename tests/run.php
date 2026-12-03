@@ -180,7 +180,7 @@ check('без /start просит выбрать книгу', str_contains($api-
 $api->reset();
 run(message($u, '/start@my_bot'));
 $sent = $api->sent()[0];
-check('/start@bot показывает книги', $sent['text'] === 'Привет! Выбери книгу:' && buttons($sent) === ['random_fact', 'book:3', 'book:5'], json_encode($sent));
+check('/start@bot показывает книги', $sent['text'] === 'Привет! Выбери книгу:' && buttons($sent) === ['random_fact', 'feedback', 'book:3', 'book:5'], json_encode($sent));
 check('сообщение уходит в нужный чат', $api->calls[0][2] === ['chat_id' => 1042]);
 
 $api->reset();
@@ -249,12 +249,12 @@ check('поиск по теме с опечатками (Левенштейн, �
 $api->reset();
 run(message($u, '7'));
 $sent = $api->sent()[0];
-check('параграф загружен, меню', str_contains($sent['text'], 'Параграф 7') && buttons($sent) === ['feature:summary', 'feature:answers', 'feature:theses', 'quiz', 'discuss'], json_encode($sent));
+check('параграф загружен, меню', str_contains($sent['text'], 'Параграф 7') && buttons($sent) === ['feature:summary', 'feature:answers', 'feature:theses', 'quiz', 'discuss', 'choose_book'], json_encode($sent));
 
 $api->reset();
 run(callback($u, 'feature:theses'));
 $texts = array_column($api->sent(), 'text');
-check('функция: текст и меню', $texts === ['feature theses 3/7', 'Что дальше?'], json_encode($texts));
+check('функция: текст и меню', $texts === ['feature theses 3/7', 'Выбери действие или введи другой параграф или тему'], json_encode($texts));
 
 echo "Обсуждение\n";
 $llm->reply = 'Ответ учителя';
@@ -329,7 +329,7 @@ $api->reset();
 run(callback($u, 'quiz:check'));
 $edit = $api->calls[0][3]['message'];
 check('результат: ошибки', str_contains($edit['text'], '✅ 2. B') && str_contains($edit['text'], 'Есть ошибки. Правильные ответы: 2, 4.') && $edit['attachments'] === [], $edit['text']);
-check('после проверки меню', $api->lastText() === 'Что дальше?');
+check('после проверки меню', $api->lastText() === 'Выбери действие или введи другой параграф или тему');
 
 $api->reset();
 run(callback($u, 'quiz:toggle:2'));
@@ -345,8 +345,74 @@ $books->featureText = str_repeat('я', 3900 * 2 + 5);
 $api->reset();
 run(callback($u, 'feature:summary'));
 $lengths = array_map(fn($m) => mb_strlen($m['text']), $api->sent());
-check('длинный текст режется по 3900 символов', $lengths === [3900, 3900, 5, mb_strlen('Что дальше?')], json_encode($lengths));
+check('длинный текст режется по 3900 символов', $lengths === [3900, 3900, 5, mb_strlen('Выбери действие или введи другой параграф или тему')], json_encode($lengths));
 $books->featureText = '';
+
+$api->reset();
+run(callback($u, 'choose_book'));
+$sent = $api->sent()[0];
+check('кнопка «Другая книга» возвращает к выбору книг', $sent['text'] === 'Привет! Выбери книгу:' && buttons($sent) === ['random_fact', 'feedback', 'book:3', 'book:5'], json_encode($sent));
+$api->reset();
+run(callback($u, 'menu'));
+check('после «Другая книга» старый параграф сброшен', str_contains($api->lastText(), 'Сначала загрузи параграф'));
+
+echo "Отзывы\n";
+$uFb = 77;
+$api->reset();
+run(callback($uFb, 'feedback'));
+$sent = $api->sent()[0];
+check('кнопка отзыва переводит в режим ввода с отменой', str_contains($sent['text'], 'Напиши свой отзыв') && buttons($sent) === ['choose_book']);
+
+$api->reset();
+run(callback($uFb, 'choose_book'));
+check('отмена отзыва возвращает к списку книг', $api->lastText() === 'Привет! Выбери книгу:');
+
+run(callback($uFb, 'feedback'));
+$api->reset();
+run(message($uFb, 'ок'));
+check('короткий отзыв отклонён', str_contains($api->lastText(), 'слишком короткий'));
+
+$api->reset();
+run(message($uFb, '12345678'));
+check('отзыв без букв отклонён', str_contains($api->lastText(), 'осмысленный текстовый отзыв'));
+
+$api->reset();
+run(message($uFb, 'аааааааааааа'));
+check('отзыв из повторяющихся символов отклонён', str_contains($api->lastText(), 'повторяющиеся символы'));
+
+$api->reset();
+$fbMsg = message($uFb, 'Отличный бот, очень помогает готовиться!');
+$fbMsg['message']['sender']['username'] = 'ivan_student';
+run($fbMsg);
+$sent = $api->sent()[0];
+check('валидный отзыв сохранён', str_contains($sent['text'], 'Спасибо!') && buttons($sent) === ['choose_book']);
+
+$savedRows = $pdo->query('SELECT user_id, user_name, text, resolved, created_at FROM feedback WHERE user_id = 77')->fetchAll();
+check('отзыв записан в БД с resolved=0', count($savedRows) === 1 && $savedRows[0]['user_name'] === 'ivan_student' && (int)$savedRows[0]['resolved'] === 0 && $savedRows[0]['created_at'] !== '');
+
+$api->reset();
+run(callback($uFb, 'feedback'));
+check('повторный отзыв сразу заблокирован кулдауном', str_contains($api->lastText(), 'недавно уже отправлял'));
+
+// Прямая проверка антиспама и дашборда Feedback
+$fbRepo = new Feedback($pdo);
+$t0 = strtotime('2026-12-01 12:00:00');
+check('Feedback: длинный отзыв отклонён', !$fbRepo->submit(88, 'user88', str_repeat('а', 2001), $t0)['ok']);
+check('Feedback: первый отзыв принят', $fbRepo->submit(88, 'user88', 'Первый отзыв про бота', $t0)['ok']);
+check('Feedback: кулдаун 5 минут блокирует', !$fbRepo->submit(88, 'user88', 'Второй отзыв слишком рано', $t0 + 60)['ok']);
+check('Feedback: дубликат отклонён после кулдауна', !$fbRepo->submit(88, 'user88', '  первый   отзыв про бота ', $t0 + 400)['ok']);
+check('Feedback: второй отзыв принят после кулдауна', $fbRepo->submit(88, 'user88', 'Второй отзыв по делу', $t0 + 400)['ok']);
+check('Feedback: третий отзыв принят после кулдауна', $fbRepo->submit(88, 'user88', 'Третий отзыв по делу', $t0 + 800)['ok']);
+check('Feedback: дневной лимит (3 в сутки) блокирует четвёртый', !$fbRepo->submit(88, 'user88', 'Четвёртый отзыв за день', $t0 + 1200)['ok']);
+check('Feedback: через сутки лимит сбрасывается', $fbRepo->submit(88, 'user88', 'Отзыв на следующий день', $t0 + 86401)['ok']);
+
+$listAll = $fbRepo->list(null, 'all');
+$firstId = $listAll[0]['id'];
+check('Feedback: setResolved помечает resolved', $fbRepo->setResolved($firstId, true) && !$fbRepo->setResolved(999999, true));
+$counts = $fbRepo->counts();
+check('Feedback: counts и фильтр status', $counts['resolved'] === 1 && $counts['open'] === 4 && count($fbRepo->list(null, 'resolved')) === 1 && count($fbRepo->list(null, 'open')) === 4, json_encode($counts));
+$fbRepo->setResolved($firstId, false);
+check('Feedback: снятие resolved', $fbRepo->counts()['resolved'] === 0);
 
 $books->fail = true;
 $api->reset();
