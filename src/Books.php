@@ -113,6 +113,16 @@ class Books
      *
      * @param callable():array $loader
      */
+    /** Сбрасывает файловый кэш списков книг/параграфов (после правок из дашборда). */
+    public static function clearCache(): void
+    {
+        foreach (['maxbot_books_v2_*.json', 'maxbot_titles_*.json'] as $mask) {
+            foreach (glob(sys_get_temp_dir() . '/' . $mask) ?: [] as $file) {
+                @unlink($file);
+            }
+        }
+    }
+
     private function cached(string $cacheKey, callable $loader): array
     {
         $cacheFile = sys_get_temp_dir() . '/' . $cacheKey . '.json';

@@ -10,6 +10,10 @@ require __DIR__ . '/../src/bootstrap.php';
 require __DIR__ . '/../src/AdminAuth.php';
 require __DIR__ . '/../src/Migrator.php';
 require __DIR__ . '/schema.php';
+require __DIR__ . '/pdf_fixture.php';
+require __DIR__ . '/../src/Pdf/PdfBookParser.php';
+require __DIR__ . '/../src/Pdf/PurePhpSource.php';
+require __DIR__ . '/../src/Pdf/ExternalToolSource.php';
 
 putenv('BOT_LOG_FILE=' . sys_get_temp_dir() . '/maxbot_test.log');
 
@@ -593,6 +597,91 @@ check('миграция admins разбирается на 4 выражения'
 $files = (new Migrator($adminDb, __DIR__ . '/../migrations'))->files();
 check('миграции пронумерованы по порядку', array_keys($files) === ['0001_baseline', '0002_stats_token_columns', '0003_admins'], json_encode(array_keys($files)));
 check('раннер миграций разрешён в CLI', migrationsRunAllowed() === true);
+
+// --- BooksRepo: CRUD книг и параграфов ---
+$booksDb = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+createTestSchema($booksDb);
+$repo = new BooksRepo($booksDb);
+$bookId = $repo->createBook('  Книга  ');
+check('книга создаётся с обрезанным названием', $repo->getBook($bookId)['title'] === 'Книга');
+$p1 = $repo->saveParagraph($bookId, ['paragraph_id' => 1, 'title' => 'П1', 'parts' => [['title' => '', 'text' => 'т'], ['title' => '', 'text' => ' ']], 'questions' => ['в1', ' ']]);
+$p2 = $repo->saveParagraph($bookId, ['paragraph_id' => 3, 'title' => 'П3', 'parts' => [], 'questions' => []]);
+$list = $repo->getParagraphs($bookId);
+check('пустые части и вопросы отбрасываются', count($list[0]['parts']) === 1 && $list[0]['questions'] === ['в1']);
+check('last_paragraph_id = максимальный номер', (int)$booksDb->query('SELECT MIN(last_paragraph_id) FROM paragraphs')->fetchColumn() === 3);
+$repo->saveParagraph($bookId, ['id' => $p1, 'paragraph_id' => 2, 'title' => 'П2', 'parts' => [], 'questions' => ['новый']]);
+check('обновление по id', $repo->getParagraphs($bookId)[0]['title'] === 'П2' && $repo->getParagraphs($bookId)[0]['questions'] === ['новый']);
+try {
+    $repo->saveParagraph($bookId, ['paragraph_id' => 3, 'title' => 'дубль', 'parts' => [], 'questions' => []]);
+    check('дубль номера параграфа отклоняется', false);
+} catch (InvalidArgumentException) {
+    check('дубль номера параграфа отклоняется', count($repo->getParagraphs($bookId)) === 2);
+}
+$other = $repo->createBook('Другая');
+$repo->saveParagraph($other, ['paragraph_id' => 2, 'title' => 'чужой', 'parts' => [], 'questions' => []]);
+$booksDb->exec("INSERT INTO paragraph_details (book_id, paragraph_id) VALUES ($bookId, 3)");
+$repo->deleteParagraph($bookId, $p2);
+check('удаление параграфа не трогает другие книги и чистит details', count($repo->getParagraphs($bookId)) === 1 && count($repo->getParagraphs($other)) === 1
+    && (int)$booksDb->query('SELECT COUNT(*) FROM paragraph_details')->fetchColumn() === 0);
+check('last_paragraph_id пересчитан после удаления', (int)$booksDb->query("SELECT last_paragraph_id FROM paragraphs WHERE book_id = $bookId")->fetchColumn() === 2);
+try {
+    $repo->importBook('Импорт', [
+        ['paragraph_id' => 1, 'title' => 'A', 'parts' => [], 'questions' => []],
+        ['paragraph_id' => 1, 'title' => 'B', 'parts' => [], 'questions' => []],
+    ]);
+    check('импорт с дублем падает', false);
+} catch (InvalidArgumentException) {
+    check('импорт с ошибкой откатывается целиком', (int)$booksDb->query("SELECT COUNT(*) FROM books WHERE title = 'Импорт'")->fetchColumn() === 0
+        && !$booksDb->inTransaction());
+}
+$imported = $repo->importBook('Импорт', [
+    ['paragraph_id' => 1, 'title' => 'A', 'parts' => [['title' => 'x', 'text' => 'y']], 'questions' => ['q']],
+    ['paragraph_id' => 2, 'title' => 'B', 'parts' => [], 'questions' => []],
+]);
+check('импорт создаёт книгу и параграфы', count($repo->getParagraphs($imported)) === 2
+    && (int)$booksDb->query("SELECT MIN(last_paragraph_id) FROM paragraphs WHERE book_id = $imported")->fetchColumn() === 2);
+$repo->deleteBook($imported);
+check('удаление книги убирает параграфы', $repo->getBook($imported) === null && $repo->getParagraphs($imported) === []);
+check('список книг со счётчиком параграфов', array_column($repo->listBooks(), 'paragraphs', 'id')[$bookId] === 1);
+
+// --- Разбор PDF: страницы, склейка, источник стилей и парсер по образцам ---
+check('диапазон страниц 1,3,5-6', PdfPages::select('1,3,5-6', 10) === [0, 2, 4, 5]);
+try {
+    PdfPages::select('9-12', 10);
+    check('диапазон вне PDF отклоняется', false);
+} catch (InvalidArgumentException) {
+    check('диапазон вне PDF отклоняется', true);
+}
+check('перенос слова склеивается, абзац сохраняется', PdfBookParser::joinFragments([['пере-', false], ['нос слова', false], ['новый', true]]) === "перенос слова\n\nновый");
+
+$pdfFile = sys_get_temp_dir() . '/maxbot_test_book.pdf';
+file_put_contents($pdfFile, buildTestPdf([
+    ['Paragraph One', 72, 760, 'F2', 18],
+    ['Bold Lead', 72, 740, 'F2', 11], [' plain text continues here.', 130, 740, 'F1', 11],
+    ['more body text line two', 72, 726, 'F1', 11],
+    ['indented new paragraph text', 90, 712, 'F1', 11],
+    ['Think about it', 72, 680, 'F2', 14],
+    ['1. What is first?', 72, 660, 'F3', 11],
+    ['2. What is second?', 72, 646, 'F3', 11],
+    ['Paragraph Two', 72, 600, 'F2', 18],
+    ['Body of two.', 72, 570, 'F1', 11],
+]));
+$pdfLines = (new PurePhpSource())->lines($pdfFile, null);
+check('источник читает строки со стилями', count($pdfLines) === 9 && $pdfLines[0]->style()->bold && $pdfLines[0]->size() === 18.0, (string)count($pdfLines));
+$parsed = (new PdfBookParser($pdfLines))->convert('Paragraph One', 'What is first?', 'more body text line two');
+$ps = $parsed['paragraphs'];
+check('парсер находит два параграфа', count($ps) === 2 && $ps[0]['title'] === 'Paragraph One' && $ps[1]['title'] === 'Paragraph Two', json_encode($ps, JSON_UNESCAPED_UNICODE));
+check('жирный подзаголовок отделяется от текста части', ($ps[0]['parts'][0]['title'] ?? '') === 'Bold Lead' && str_starts_with($ps[0]['parts'][0]['text'] ?? '', 'plain text continues here.'), json_encode($ps[0]['parts'], JSON_UNESCAPED_UNICODE));
+check('абзацный отступ даёт новый абзац', str_contains($ps[0]['parts'][0]['text'], "\n\nindented new paragraph text"));
+check('вопросы нумерованы и очищены', $ps[0]['questions'] === ['What is first?', 'What is second?'], json_encode($ps[0]['questions']));
+check('второй параграф без вопросов попадает в отчёт', $ps[1]['questions'] === [] && $parsed['report']['paragraphs_without_questions'] === [2]);
+try {
+    (new PdfBookParser($pdfLines))->convert('Paragraph One', 'no such sample text', 'more body text line two');
+    check('отсутствующий образец сообщает ошибку', false);
+} catch (InvalidArgumentException $e) {
+    check('отсутствующий образец сообщает ошибку', str_contains($e->getMessage(), 'Не удалось найти образец'));
+}
+@unlink($pdfFile);
 
 echo $failures === 0 ? "\nВсе проверки пройдены\n" : "\nПровалено: $failures\n";
 exit($failures === 0 ? 0 : 1);
