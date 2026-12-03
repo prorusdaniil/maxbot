@@ -7,15 +7,11 @@ if (!defined('DASHBOARD_BOOT')) {
 // ---------------------------------------------------------
 // ОБРАБОТКА ФИЛЬТРОВ ПО ВРЕМЕНИ
 // ---------------------------------------------------------
-$period = $_GET['period'] ?? '7';
+$period = $_GET['period'] ?? '1';
 $start_time = 0;
 $period_label = '';
 
 switch ($period) {
-    case '1':
-        $start_time = strtotime('-1 day');
-        $period_label = 'За 24 часа';
-        break;
     case '30':
         $start_time = strtotime('-30 days');
         $period_label = 'За 30 дней';
@@ -25,9 +21,14 @@ switch ($period) {
         $period_label = 'С 1 числа месяца';
         break;
     case '7':
-    default:
         $start_time = strtotime('-7 days');
         $period_label = 'За 7 дней';
+        break;
+    case '1':
+    default:
+        $period = '1';
+        $start_time = strtotime('-1 day');
+        $period_label = 'За 24 часа';
         break;
 }
 

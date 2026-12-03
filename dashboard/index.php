@@ -20,6 +20,8 @@ if ($admin === null) {
 }
 
 $pages = require __DIR__ . '/pages.php';
+// Страницы только для суперадмина скрываем от остальных.
+$pages = array_filter($pages, static fn(array $p): bool => empty($p['superadmin']) || AdminAuth::isSuperAdmin($admin));
 $slug = $_GET['page'] ?? 'stats';
 if (!is_string($slug) || !isset($pages[$slug])) {
     http_response_code(404);

@@ -44,7 +44,7 @@ class MaxApi
 
     public function sendMessage(int $chatId, string $text, ?array $keyboard = null): void
     {
-        $body = ['text' => $text];
+        $body = ['text' => $text, 'format' => 'markdown'];
         if ($keyboard !== null) {
             $body['attachments'] = [$keyboard];
         }
@@ -61,7 +61,7 @@ class MaxApi
     public function editCallbackMessage(string $callbackId, string $text, array $attachments): void
     {
         $this->request('POST', '/answers', ['callback_id' => $callbackId], [
-            'message' => ['text' => $text, 'attachments' => $attachments],
+            'message' => ['text' => $text, 'format' => 'markdown', 'attachments' => $attachments],
         ]);
     }
 }

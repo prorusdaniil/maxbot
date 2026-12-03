@@ -4,8 +4,8 @@ if (!defined('DASHBOARD_BOOT')) {
     exit;
 }
 
-$period = $_GET['period'] ?? 'all';
-$statusFilter = $_GET['status'] ?? 'all';
+$period = $_GET['period'] ?? '1';
+$statusFilter = $_GET['status'] ?? 'open';
 if (!in_array($statusFilter, ['all', 'open', 'resolved'], true)) {
     $statusFilter = 'all';
 }
