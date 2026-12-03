@@ -29,6 +29,7 @@ class Books
     ];
 
     private const BOOKS_CACHE_TTL = 3600;
+    private const TOPIC_MAX_DISTANCE_RATIO = 0.4;
 
     public function __construct(
         private readonly string $bookApiUrl,
@@ -54,30 +55,62 @@ class Books
      */
     public function fetchBooks(): array
     {
-        $cacheFile = sys_get_temp_dir() . '/maxbot_books_' . md5($this->booksApiUrl) . '.json';
+        $data = $this->cached(
+            'maxbot_books_v2_' . md5($this->booksApiUrl),
+            fn() => self::parseBooks(httpGetJson($this->booksApiUrl))
+        );
+        return self::intKeys($data);
+    }
+
+    /**
+     * Список параграфов книги [paragraphId => название]; кэшируется в файле.
+     *
+     * @return array<int,string>
+     * @throws HttpException|BookApiError
+     */
+    public function fetchParagraphTitles(int $bookId): array
+    {
+        $byBook = $this->cached(
+            'maxbot_titles_' . md5($this->bookApiUrl),
+            fn() => self::parseParagraphTitles(httpGetJson($this->bookApiUrl))
+        );
+        return isset($byBook[$bookId]) && is_array($byBook[$bookId]) ? self::intKeys($byBook[$bookId]) : [];
+    }
+
+    /**
+     * Читает данные из файлового кэша, при истечении TTL обновляет через $loader;
+     * при ошибке API возвращает устаревший кэш, если он есть.
+     *
+     * @param callable():array $loader
+     */
+    private function cached(string $cacheKey, callable $loader): array
+    {
+        $cacheFile = sys_get_temp_dir() . '/' . $cacheKey . '.json';
         $cached = null;
         if (is_readable($cacheFile)) {
             $decoded = json_decode((string)file_get_contents($cacheFile), true);
-            if (is_array($decoded) && isset($decoded['time'], $decoded['books']) && is_array($decoded['books'])) {
+            if (is_array($decoded) && isset($decoded['time'], $decoded['data']) && is_array($decoded['data'])) {
                 $cached = $decoded;
             }
         }
         if ($cached !== null && time() - (int)$cached['time'] < self::BOOKS_CACHE_TTL) {
-            return self::intKeys($cached['books']);
+            return $cached['data'];
         }
 
         try {
-            $books = self::parseBooks(httpGetJson($this->booksApiUrl));
+            $data = $loader();
         } catch (HttpException | BookApiError $e) {
             if ($cached === null) {
                 throw $e;
             }
-            logException('Не удалось обновить список книг, используется устаревший кэш', $e);
-            return self::intKeys($cached['books']);
+            logException("Не удалось обновить кэш ($cacheKey), используется устаревший кэш", $e);
+            return $cached['data'];
         }
 
-        @file_put_contents($cacheFile, json_encode(['time' => time(), 'books' => $books]), LOCK_EX);
-        return $books;
+        if ($data !== []) {
+            @file_put_contents($cacheFile, json_encode(['time' => time(), 'data' => $data], JSON_UNESCAPED_UNICODE), LOCK_EX);
+        }
+        return $data;
     }
 
     /**
@@ -237,5 +270,152 @@ class Books
             throw new BookApiError('В ответе API отсутствует факт');
         }
         return [trim($name), trim($fact)];
+    }
+
+    /**
+     * Разбирает список параграфов API: [{"bookId": 3, "paragraphId": 1, "title": "..."}].
+     *
+     * @return array<int,array<int,string>>
+     */
+    public static function parseParagraphTitles(mixed $data): array
+    {
+        if (!is_array($data) || !array_is_list($data)) {
+            throw new BookApiError('API вернуло не список параграфов');
+        }
+        $byBook = [];
+        foreach ($data as $item) {
+            if (!is_array($item) || !isset($item['bookId'], $item['paragraphId'], $item['title'])) {
+                continue;
+            }
+            $bookId = self::parsePositiveInt($item['bookId']);
+            $paragraphId = self::parsePositiveInt($item['paragraphId']);
+            if ($bookId === null || $paragraphId === null || !is_string($item['title'])) {
+                continue;
+            }
+            $title = trim($item['title']);
+            if ($title !== '') {
+                $byBook[$bookId][$paragraphId] = $title;
+            }
+        }
+        return $byBook;
+    }
+
+    private static function parsePositiveInt(mixed $value): ?int
+    {
+        if (is_int($value)) {
+            return $value > 0 ? $value : null;
+        }
+        if (is_string($value) && ctype_digit($value)) {
+            $int = (int)$value;
+            return $int > 0 ? $int : null;
+        }
+        return null;
+    }
+
+    /** Ищет наиболее подходящий параграф по теме алгоритмом Левенштейна (без LLM). @param array<int,string> $titles */
+    public static function findParagraphByTopic(array $titles, string $query): ?int
+    {
+        $q = self::normalizeTopic($query);
+        if ($q === '' || mb_strlen($q, 'UTF-8') < 2) {
+            return null;
+        }
+        $qWords = explode(' ', $q);
+
+        $bestId = null;
+        $bestScore = INF;
+        $bestFullDist = PHP_INT_MAX;
+
+        foreach ($titles as $paragraphId => $rawTitle) {
+            $t = self::normalizeTopic((string)$rawTitle);
+            if ($t === '') {
+                continue;
+            }
+            $fullDist = self::mbLevenshtein($q, $t);
+            $fullMax = max(mb_strlen($q, 'UTF-8'), mb_strlen($t, 'UTF-8'));
+            $fullRatio = $fullDist / $fullMax;
+
+            $tWords = explode(' ', $t);
+            $wordDistSum = 0;
+            $wordMaxSum = 0;
+            foreach ($qWords as $qw) {
+                $minDist = PHP_INT_MAX;
+                $minMax = 1;
+                foreach ($tWords as $tw) {
+                    $d = self::mbLevenshtein($qw, $tw);
+                    $m = max(mb_strlen($qw, 'UTF-8'), mb_strlen($tw, 'UTF-8'));
+                    if ($d < $minDist || ($d === $minDist && $m < $minMax)) {
+                        $minDist = $d;
+                        $minMax = $m;
+                    }
+                }
+                $wordDistSum += $minDist;
+                $wordMaxSum += $minMax;
+            }
+            $score = min($fullRatio, $wordDistSum / $wordMaxSum);
+
+            if ($score > self::TOPIC_MAX_DISTANCE_RATIO) {
+                continue;
+            }
+            $id = (int)$paragraphId;
+            if (
+                $bestId === null
+                || $score < $bestScore - 1e-9
+                || (abs($score - $bestScore) <= 1e-9 && ($fullDist < $bestFullDist || ($fullDist === $bestFullDist && $id < $bestId)))
+            ) {
+                $bestId = $id;
+                $bestScore = $score;
+                $bestFullDist = $fullDist;
+            }
+        }
+
+        return $bestId;
+    }
+
+    /** Приводит тему или заголовок параграфа к нормализованному виду для сравнения. */
+    public static function normalizeTopic(string $text): string
+    {
+        $text = mb_strtolower($text, 'UTF-8');
+        $text = str_replace('ё', 'е', $text);
+        // Убираем префикс номера параграфа вроде «§ 11-12. », чтобы он не мешал поиску по теме.
+        $text = preg_replace('/^\s*(?:§\s*\d+(?:\s*[-–—]\s*\d+)?[.)\s]*|\d+(?:\s*[-–—]\s*\d+)?[.)]\s*)/u', '', $text) ?? $text;
+        $text = preg_replace('/[^\p{L}\p{N}]+/u', ' ', $text) ?? $text;
+        return trim($text);
+    }
+
+    /** Расстояние Левенштейна по символам UTF-8 (встроенный levenshtein() в PHP считает байты). */
+    public static function mbLevenshtein(string $a, string $b): int
+    {
+        if ($a === $b) {
+            return 0;
+        }
+        $charsA = mb_str_split($a, 1, 'UTF-8');
+        $charsB = mb_str_split($b, 1, 'UTF-8');
+        $lenA = count($charsA);
+        $lenB = count($charsB);
+        if ($lenA === 0) {
+            return $lenB;
+        }
+        if ($lenB === 0) {
+            return $lenA;
+        }
+        if ($lenA < $lenB) {
+            [$charsA, $charsB, $lenA, $lenB] = [$charsB, $charsA, $lenB, $lenA];
+        }
+
+        $prev = range(0, $lenB);
+        for ($i = 1; $i <= $lenA; $i++) {
+            $curr = [$i];
+            $chA = $charsA[$i - 1];
+            for ($j = 1; $j <= $lenB; $j++) {
+                $cost = $chA === $charsB[$j - 1] ? 0 : 1;
+                $curr[$j] = min(
+                    $prev[$j] + 1,
+                    $curr[$j - 1] + 1,
+                    $prev[$j - 1] + $cost
+                );
+            }
+            $prev = $curr;
+        }
+        return $prev[$lenB];
     }
 }
