@@ -123,7 +123,7 @@ final class Bot
         } elseif ($context->stage === 'discuss') {
             $this->handleDiscussion($context, $userId, $chatId, $text);
         } else {
-            $this->handleParagraphNumber($context, $userId, $chatId, $text);
+            $this->handleParagraphInput($context, $userId, $chatId, $text);
         }
     }
 
@@ -147,18 +147,17 @@ final class Bot
         $this->sendText($chatId, Keyboards::config()['start']['text'], Keyboards::books($books));
     }
 
-    private function handleParagraphNumber(UserContext $context, int $userId, int $chatId, string $text): void
+    private function handleParagraphInput(UserContext $context, int $userId, int $chatId, string $text): void
     {
-        if (!ctype_digit($text) || strlen($text) > 9 || (int)$text <= 0) {
-            $this->sendText($chatId, 'Введи номер параграфа — положительное целое число.');
-            return;
-        }
-        $paragraphId = (int)$text;
-
         if ($context->bookId === null) {
             botLog('error', "У контекста пользователя $userId нет выбранной книги");
             $this->sessions->set($userId, UserContext::restart($this->sessions->get($userId), 'choose_book'));
             $this->sendText($chatId, 'Не удалось определить книгу. Начни заново командой /start.');
+            return;
+        }
+
+        $paragraphId = $this->resolveParagraphId($context->bookId, $chatId, $text);
+        if ($paragraphId === null) {
             return;
         }
 
@@ -177,6 +176,38 @@ final class Bot
             $chatId,
             strtr(Keyboards::config()['paragraph']['text'], ['{title}' => $title])
         );
+    }
+
+    private function resolveParagraphId(int $bookId, int $chatId, string $text): ?int
+    {
+        // Поддержка «11» и диапазона «11-12» (означает номер 11).
+        if (preg_match('/^(?:§\s*)?(-?\d+)(?:\s*[-–—]\s*(-?\d+))?$/u', $text, $m)) {
+            if (strlen($m[1]) > 9 || (int)$m[1] <= 0 || (isset($m[2]) && (int)$m[2] <= 0)) {
+                $this->sendText($chatId, 'Введи положительный номер параграфа или тему.');
+                return null;
+            }
+            return (int)$m[1];
+        }
+
+        if (mb_strlen(Books::normalizeTopic($text), 'UTF-8') < 2) {
+            $this->sendText($chatId, 'Введи номер параграфа или название темы (не короче 2 символов).');
+            return null;
+        }
+
+        try {
+            $titles = $this->books->fetchParagraphTitles($bookId);
+        } catch (HttpException | BookApiError $e) {
+            logException("Не удалось загрузить список параграфов книги $bookId", $e);
+            $this->sendText($chatId, 'Не удалось выполнить поиск по теме. Попробуй позже или введи номер параграфа.');
+            return null;
+        }
+
+        $paragraphId = Books::findParagraphByTopic($titles, $text);
+        if ($paragraphId === null) {
+            $this->sendText($chatId, 'Параграф по этой теме не найден. Попробуй другое название или введи номер параграфа.');
+            return null;
+        }
+        return $paragraphId;
     }
 
     private function handleDiscussion(UserContext $context, int $userId, int $chatId, string $question): void
@@ -242,7 +273,7 @@ final class Bot
 
         if ($payload === 'menu') {
             $context->stage = 'ready';
-            $this->sendMenu($chatId, 'Выбери действие или введи номер другого параграфа:');
+            $this->sendMenu($chatId, 'Выбери действие или введи другой параграф или тему:');
         } elseif (str_starts_with($payload, 'feature:')) {
             $context->stage = 'ready';
             $this->handleFeature($context, $userId, $chatId, substr($payload, strlen('feature:')));

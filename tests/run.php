@@ -57,6 +57,7 @@ class FakeApi extends MaxApi
 class FakeBooks extends Books
 {
     public bool $fail = false;
+    public bool $failTitles = false;
     public string $featureText = '';
 
     public function __construct()
@@ -70,6 +71,19 @@ class FakeBooks extends Books
             throw new HttpException('HTTP 500', 500);
         }
         return [3 => 'История', 5 => 'Биология'];
+    }
+
+    public function fetchParagraphTitles(int $bookId): array
+    {
+        if ($this->failTitles) {
+            throw new HttpException('HTTP 500', 500);
+        }
+        return [
+            1 => 'Древний Рим',
+            7 => 'Параграф 7',
+            11 => '§ 11-12. Внешняя политика Ивана Грозного',
+            15 => 'Трёхпольная система земледелия',
+        ];
     }
 
     public function fetchParagraph(int $bookId, int $paragraphId): array
@@ -189,17 +203,48 @@ check('неверный id книги', str_contains($api->lastText(), 'Не у�
 
 $api->reset();
 run(callback($u, 'book:3'));
-check('выбор книги', $api->lastText() === 'Выбрана книга «История». Введи номер параграфа:');
+check('выбор книги', $api->lastText() === 'Выбрана книга «История». Введи параграф или тему:');
 
-foreach (['abc', '0', '-5', '12345678901234'] as $bad) {
+foreach (['0', '-5', '12345678901234', '11-0'] as $bad) {
     $api->reset();
     run(message($u, $bad));
-    check("некорректный номер '$bad'", str_contains($api->lastText(), 'положительное целое'));
+    check("некорректный номер '$bad'", str_contains($api->lastText(), 'положительный номер'));
 }
+
+foreach (['а', '?!'] as $short) {
+    $api->reset();
+    run(message($u, $short));
+    check("слишком короткая тема '$short'", str_contains($api->lastText(), 'не короче 2 символов'));
+}
+
+$api->reset();
+run(message($u, 'abc'));
+check('тема не найдена', str_contains($api->lastText(), 'не найден') && $llm->requests === []);
+
+$books->failTitles = true;
+$api->reset();
+run(message($u, 'Древний Рим'));
+check('ошибка загрузки тем', str_contains($api->lastText(), 'Не удалось выполнить поиск по теме'));
+$books->failTitles = false;
 
 $api->reset();
 run(message($u, '404'));
 check('параграф не найден', str_contains($api->lastText(), 'Не удалось загрузить параграф'));
+
+foreach (['11-12', '11 - 12', '11–12', '§ 11-12'] as $range) {
+    $api->reset();
+    run(message($u, $range));
+    $sent = $api->sent()[0];
+    check("диапазон '$range' открывает параграф 11", str_contains($sent['text'], 'Параграф 11') && $llm->requests === [], json_encode($sent));
+}
+
+$api->reset();
+run(message($u, 'трехпольная система'));
+check('поиск по теме (ё/е, без токенов)', str_contains($api->lastText(), 'Параграф 15') && $llm->requests === [], $api->lastText());
+
+$api->reset();
+run(message($u, 'внешня полтика ивана грозног'));
+check('поиск по теме с опечатками (Левенштейн, без токенов)', str_contains($api->lastText(), 'Параграф 11') && $llm->requests === [], $api->lastText());
 
 $api->reset();
 run(message($u, '7'));
@@ -315,6 +360,37 @@ check('ботов и чужие обновления игнорируем', $api
 
 echo "Разбор данных\n";
 check('parseBooks', Books::parseBooks([['bookId' => 3, 'title' => ' A '], ['bookId' => '4', 'title' => 'x']]) === [3 => 'A']);
+check(
+    'parseParagraphTitles',
+    Books::parseParagraphTitles([
+        ['bookId' => 3, 'paragraphId' => '11', 'title' => ' § 11-12. Тема '],
+        ['bookId' => '3', 'paragraphId' => 12, 'title' => 'Другая'],
+        ['bookId' => 0, 'paragraphId' => 1, 'title' => 'Плохая книга'],
+        ['bookId' => 5, 'paragraphId' => 1, 'title' => ''],
+    ]) === [3 => [11 => '§ 11-12. Тема', 12 => 'Другая']]
+);
+$threwTitles = false;
+try {
+    Books::parseParagraphTitles(['error' => 'bad']);
+} catch (BookApiError) {
+    $threwTitles = true;
+}
+check('parseParagraphTitles не список — ошибка', $threwTitles);
+
+check('mbLevenshtein: кириллица', Books::mbLevenshtein('а', 'я') === 1 && Books::mbLevenshtein('история', 'истрия') === 1 && Books::mbLevenshtein('', 'мир') === 3);
+check('normalizeTopic: убирает номер параграфа, сохраняет год', Books::normalizeTopic('§ 11-12. Внешняя политика ёжика') === 'внешняя политика ежика' && Books::normalizeTopic('1917 год в России') === '1917 год в россии');
+
+$sampleTitles = [
+    1 => 'Строение клетки',
+    2 => 'Строение растительной клетки',
+    3 => '§ 11-12. Внешняя политика Ивана Грозного',
+    4 => 'Реформы Петра I',
+];
+check('findParagraphByTopic: точное совпадение выше частичного', Books::findParagraphByTopic($sampleTitles, 'строение клетки') === 1);
+check('findParagraphByTopic: часть заголовка', Books::findParagraphByTopic($sampleTitles, 'ивана грозного') === 3);
+check('findParagraphByTopic: опечатки и окончания', Books::findParagraphByTopic($sampleTitles, 'иван грозный') === 3 && Books::findParagraphByTopic($sampleTitles, 'рефрмы петра') === 4);
+check('findParagraphByTopic: слитные слова', Books::findParagraphByTopic($sampleTitles, 'строениеклетки') === 1);
+check('findParagraphByTopic: порог отсечения', Books::findParagraphByTopic($sampleTitles, 'квантовая механика') === null);
 check('parseFeatureText список', Books::parseFeatureText(['answers' => ['a', ' ', 'b']], 'answers', true) === "1. a\n\n2. b");
 check('parseFeatureText пусто', Books::parseFeatureText(['summary' => '  '], 'summary', false) === null);
 check('parseParagraph', Books::parseParagraph(['title' => 'T', 'parts' => [['text' => 'a'], ['text' => ' '], ['text' => 'b']]]) === ['T', "a\n\nb"]);
