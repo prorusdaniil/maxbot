@@ -114,6 +114,16 @@ final class Keyboards
         return self::keyboard([[self::button(...self::config()['back'])]]);
     }
 
+    public static function feedbackCancel(): array
+    {
+        return self::keyboard([[self::button(...self::config()['feedback_cancel'])]]);
+    }
+
+    public static function backToStart(): array
+    {
+        return self::keyboard([[self::button(...self::config()['back_to_start'])]]);
+    }
+
     public static function quiz(Quiz $quiz): array
     {
         $row = [];

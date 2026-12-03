@@ -16,7 +16,10 @@ final class Bot
     // Сколько подряд вопросов не по теме допускается, дальше лимит на день становится нулевым.
     private const MAX_OFF_TOPIC_STREAK = 3;
 
+    private const NEXT_ACTION_PROMPT = 'Выбери действие или введи другой параграф или тему';
+
     private ?LlmClient $llm = null;
+    private ?Feedback $feedbackClient = null;
 
     /** Дневной лимит вопросов в обсуждении на пользователя (DISCUSS_DAILY_LIMIT в .env). */
     private static function discussDailyLimit(): int
@@ -29,7 +32,8 @@ final class Bot
         private readonly MaxApi $api,
         private readonly Books $books,
         private readonly Sessions $sessions,
-        private $llmFactory
+        private $llmFactory,
+        private readonly ?Feedback $feedback = null
     ) {
     }
 
@@ -120,6 +124,8 @@ final class Bot
         $context = $this->sessions->get($userId);
         if ($context === null || $context->stage === 'choose_book') {
             $this->sendText($chatId, 'Сначала выбери книгу командой /start.');
+        } elseif ($context->stage === 'feedback') {
+            $this->handleFeedbackInput($context, $userId, $chatId, $text, self::extractUserName($update));
         } elseif ($context->stage === 'discuss') {
             $this->handleDiscussion($context, $userId, $chatId, $text);
         } else {
@@ -265,6 +271,14 @@ final class Bot
             $this->handleRandomFact($chatId);
             return;
         }
+        if ($payload === 'choose_book') {
+            $this->sendStart($userId, $chatId);
+            return;
+        }
+        if ($payload === 'feedback') {
+            $this->startFeedback($userId, $chatId);
+            return;
+        }
 
         if ($context === null || !in_array($context->stage, ['ready', 'discuss'], true) || $context->paragraphId === null) {
             $this->sendText($chatId, 'Сначала загрузи параграф: введи /start и выбери книгу.');
@@ -336,7 +350,51 @@ final class Bot
 
         statsLog($feature, $context->bookId, $context->paragraphId);
         $this->sendLongText($chatId, $text);
-        $this->sendMenu($chatId, 'Что дальше?');
+        $this->sendMenu($chatId, self::NEXT_ACTION_PROMPT);
+    }
+
+    private function startFeedback(int $userId, int $chatId): void
+    {
+        try {
+            $limitError = $this->feedback()->checkRateLimit($userId);
+        } catch (Throwable $e) {
+            logException("Не удалось проверить лимит отзывов пользователя $userId", $e);
+            $this->sendText($chatId, 'Не удалось открыть форму отзыва. Попробуй позже.', Keyboards::backToStart());
+            return;
+        }
+
+        if ($limitError !== null) {
+            $this->sendText($chatId, $limitError, Keyboards::backToStart());
+            return;
+        }
+
+        $this->sessions->set($userId, UserContext::restart($this->sessions->get($userId), 'feedback'));
+        $this->sendText($chatId, Keyboards::config()['feedback']['text'], Keyboards::feedbackCancel());
+    }
+
+    private function handleFeedbackInput(UserContext $context, int $userId, int $chatId, string $text, ?string $userName): void
+    {
+        try {
+            $result = $this->feedback()->submit($userId, $userName, $text);
+        } catch (Throwable $e) {
+            logException("Не удалось сохранить отзыв пользователя $userId", $e);
+            $this->sessions->set($userId, UserContext::restart($context, 'choose_book'));
+            $this->sendText($chatId, 'Не удалось сохранить отзыв. Попробуй позже.', Keyboards::backToStart());
+            return;
+        }
+
+        if (!$result['ok']) {
+            if ($result['retryable']) {
+                $this->sendText($chatId, (string)$result['error'], Keyboards::feedbackCancel());
+            } else {
+                $this->sessions->set($userId, UserContext::restart($context, 'choose_book'));
+                $this->sendText($chatId, (string)$result['error'], Keyboards::backToStart());
+            }
+            return;
+        }
+
+        $this->sessions->set($userId, UserContext::restart($context, 'choose_book'));
+        $this->sendText($chatId, 'Спасибо! Твой отзыв сохранён.', Keyboards::backToStart());
     }
 
     private function handleRandomFact(int $chatId): void
@@ -417,7 +475,7 @@ final class Bot
 
         $quiz->finished = true;
         $this->editMessage($callbackId, $quiz->format($title, true), []);
-        $this->sendMenu($chatId, 'Что дальше?');
+        $this->sendMenu($chatId, self::NEXT_ACTION_PROMPT);
     }
 
     // --- Отправка ---
@@ -451,6 +509,11 @@ final class Bot
     private function llm(): LlmClient
     {
         return $this->llm ??= ($this->llmFactory)();
+    }
+
+    private function feedback(): Feedback
+    {
+        return $this->feedbackClient ??= ($this->feedback ?? new Feedback($this->sessions->pdo()));
     }
 
     private function sendText(int $chatId, string $text, ?array $keyboard = null): void

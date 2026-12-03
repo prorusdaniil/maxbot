@@ -4,7 +4,7 @@ declare(strict_types=1);
 /** Данные текущего диалога пользователя. */
 final class UserContext
 {
-    /** @param 'choose_book'|'enter_paragraph'|'ready'|'discuss' $stage */
+    /** @param 'choose_book'|'enter_paragraph'|'ready'|'discuss'|'feedback' $stage */
     public function __construct(
         public string $stage = 'choose_book',
         public ?int $bookId = null,
@@ -123,6 +123,31 @@ final class Sessions
         } catch (PDOException $e) {
             // колонки уже нет
         }
+        $feedbackSql = $this->isMysql()
+            ? 'CREATE TABLE IF NOT EXISTS feedback (
+                id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                user_name VARCHAR(255) NULL,
+                text TEXT NOT NULL,
+                resolved TINYINT(1) NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL,
+                KEY user_created (user_id, created_at),
+                KEY resolved_created (resolved, created_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+            : 'CREATE TABLE IF NOT EXISTS feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                user_name TEXT NULL,
+                text TEXT NOT NULL,
+                resolved INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )';
+        $this->pdo->exec($feedbackSql);
+    }
+
+    public function pdo(): PDO
+    {
+        return $this->pdo;
     }
 
     private function isMysql(): bool
