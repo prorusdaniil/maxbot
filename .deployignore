@@ -7,3 +7,4 @@ README.md
 set_webhook.php
 .deployignore
 .gitignore
+phpinfo.html

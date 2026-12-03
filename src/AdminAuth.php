@@ -92,6 +92,73 @@ final class AdminAuth
         return $row === false ? null : ['id' => (int)$row['id'], 'login' => (string)$row['login'], 'must_change_password' => (int)$row['must_change_password']];
     }
 
+    public const SUPERADMIN = 'mrjohn';
+
+    public static function isSuperAdmin(array $admin): bool
+    {
+        return $admin['login'] === self::SUPERADMIN;
+    }
+
+    /** @return list<array{id:int,login:string,must_change_password:int,created_at:string}> */
+    public function listAdmins(): array
+    {
+        $rows = $this->pdo->query('SELECT id, login, must_change_password, created_at FROM admins ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
+        return array_map(static fn(array $r): array => [
+            'id' => (int)$r['id'], 'login' => (string)$r['login'],
+            'must_change_password' => (int)$r['must_change_password'], 'created_at' => (string)$r['created_at'],
+        ], $rows);
+    }
+
+    /** Создаёт администратора с временным паролем. Возвращает текст ошибки или null. */
+    public function createAdmin(string $login, string $password): ?string
+    {
+        $login = trim($login);
+        if (!preg_match('/^[A-Za-z0-9_.-]{3,64}$/', $login)) {
+            return 'Логин: 3–64 символа, латиница, цифры и _ . -';
+        }
+        $error = self::validateNewPassword($password, $login);
+        if ($error !== null) {
+            return $error;
+        }
+        $stmt = $this->pdo->prepare('SELECT 1 FROM admins WHERE login = ?');
+        $stmt->execute([$login]);
+        if ($stmt->fetchColumn() !== false) {
+            return 'Пользователь с таким логином уже существует.';
+        }
+        $this->pdo->prepare('INSERT INTO admins (login, password_hash, must_change_password, created_at) VALUES (?, ?, 1, ?)')
+            ->execute([$login, password_hash($password, PASSWORD_DEFAULT), date('Y-m-d H:i:s', $this->now())]);
+        return null;
+    }
+
+    /** Задаёт временный пароль (пользователь обязан сменить его при входе). */
+    public function resetPassword(int $id, string $password): ?string
+    {
+        $user = $this->find($id);
+        if ($user === null) {
+            return 'Пользователь не найден.';
+        }
+        $error = self::validateNewPassword($password, $user['login']);
+        if ($error !== null) {
+            return $error;
+        }
+        $this->pdo->prepare('UPDATE admins SET password_hash = ?, must_change_password = 1 WHERE id = ?')
+            ->execute([password_hash($password, PASSWORD_DEFAULT), $id]);
+        return null;
+    }
+
+    public function deleteAdmin(int $id): ?string
+    {
+        $user = $this->find($id);
+        if ($user === null) {
+            return 'Пользователь не найден.';
+        }
+        if ($user['login'] === self::SUPERADMIN) {
+            return 'Суперадминистратора удалить нельзя.';
+        }
+        $this->pdo->prepare('DELETE FROM admins WHERE id = ?')->execute([$id]);
+        return null;
+    }
+
     /** Меняет пароль после проверки текущего. Возвращает текст ошибки или null при успехе. */
     public function changePassword(int $id, string $current, string $new, string $repeat): ?string
     {
