@@ -3,6 +3,7 @@ if (!defined('DASHBOARD_BOOT')) {
     http_response_code(404);
     exit;
 }
+require_once __DIR__ . '/../partials/ui.php';
 /** @var array $admin */
 $fields = [
     'category' => ['Категория', true], 'subcategory' => ['Подкатегория', true], 'name' => ['Имя', true],
