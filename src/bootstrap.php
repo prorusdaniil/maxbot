@@ -16,6 +16,7 @@ require_once __DIR__ . '/Quiz.php';
 require_once __DIR__ . '/MaxApi.php';
 require_once __DIR__ . '/Sessions.php';
 require_once __DIR__ . '/Feedback.php';
+require_once __DIR__ . '/BooksRepo.php';
 require_once __DIR__ . '/Bot.php';
 
 loadEnvFile(BOT_ROOT . '/.env');

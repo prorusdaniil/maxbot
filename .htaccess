@@ -7,4 +7,4 @@ Options -Indexes
     Require all denied
 </FilesMatch>
 # Служебные каталоги закрыты и отдельными .htaccess (bin/, migrations/), и здесь.
-RedirectMatch 404 ^/(?:.*/)?(?:bin|migrations|src|logs|config|prompts|tests|certs)/
+RedirectMatch 404 ^/(?:.*/)?(?:bin|migrations|src|lib|logs|config|prompts|tests|certs)/

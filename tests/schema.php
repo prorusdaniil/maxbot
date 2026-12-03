@@ -18,4 +18,10 @@ function createTestSchema(PDO $pdo): void
         must_change_password INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
     )');
     $pdo->exec('CREATE TABLE admin_login_attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, ip TEXT NOT NULL, login TEXT NOT NULL, created_at TEXT NOT NULL)');
+    $pdo->exec('CREATE TABLE books (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, created_at TEXT NULL)');
+    $pdo->exec('CREATE TABLE paragraphs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER NOT NULL, paragraph_id INTEGER NOT NULL, last_paragraph_id INTEGER NULL,
+        title TEXT NOT NULL, parts TEXT NOT NULL, questions TEXT NOT NULL, created_at TEXT NULL, has_video INTEGER NOT NULL DEFAULT 0
+    )');
+    $pdo->exec('CREATE TABLE paragraph_details (id INTEGER PRIMARY KEY AUTOINCREMENT, book_id INTEGER NOT NULL, paragraph_id INTEGER NOT NULL, summary TEXT NULL, answers TEXT NULL, main_points TEXT NULL)');
 }
