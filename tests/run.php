@@ -595,7 +595,7 @@ check('сплиттер SQL учитывает кавычки и коммент�
 $seed = Migrator::splitStatements((string)file_get_contents(__DIR__ . '/../migrations/0003_admins.sql'));
 check('миграция admins разбирается на 4 выражения', count($seed) === 4, (string)count($seed));
 $files = (new Migrator($adminDb, __DIR__ . '/../migrations'))->files();
-check('миграции пронумерованы по порядку', array_keys($files) === ['0001_baseline', '0002_stats_token_columns', '0003_admins'], json_encode(array_keys($files)));
+check('миграции пронумерованы по порядку', array_keys($files) === ['0001_baseline', '0002_stats_token_columns', '0003_admins', '0004_local_celebrities_auto_increment'], json_encode(array_keys($files)));
 check('раннер миграций разрешён в CLI', migrationsRunAllowed() === true);
 
 // --- BooksRepo: CRUD книг и параграфов ---
