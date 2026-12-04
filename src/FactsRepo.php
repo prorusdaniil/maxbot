@@ -156,6 +156,13 @@ final class FactsRepo
             if ($cells === [null] || trim(implode('', array_map('strval', $cells))) === '') {
                 continue;
             }
+            while (count($cells) > count($header) && end($cells) === '') {
+                array_pop($cells);
+            }
+            if (count($cells) > count($header)) {
+                throw new InvalidArgumentException('Строка ' . $line . ': ' . count($cells) . ' значений вместо ' . count($header)
+                    . '. Вероятно, в тексте есть запятая без кавычек — значения с запятыми нужно заключать в двойные кавычки (или использовать разделитель «;»).');
+            }
             $row = ['_line' => $line];
             foreach (array_keys(self::COLUMNS) as $col) {
                 $row[$col] = isset($index[$col]) ? (string)($cells[$index[$col]] ?? '') : '';

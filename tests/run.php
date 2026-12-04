@@ -694,6 +694,12 @@ try {
 } catch (InvalidArgumentException $e) {
     check('csv: нет обязательной колонки', str_contains($e->getMessage(), 'subcategory'));
 }
+try {
+    FactsRepo::parseCsv("category,subcategory,name,years,known_for,fact,tags\nПисатели,Классики, связанные с краем,Окуджава,1924,\"Поэт\",\"Факт\",\"т\"\n");
+    check('csv: запятая без кавычек даёт понятную ошибку', false);
+} catch (InvalidArgumentException $e) {
+    check('csv: запятая без кавычек даёт понятную ошибку', str_contains($e->getMessage(), 'Строка 2') && str_contains($e->getMessage(), 'кавычки'), $e->getMessage());
+}
 check('csv-импорт добавляет строки', $facts->importRows($parsed) === 2 && $facts->list()['total'] === 3);
 try {
     $facts->importRows(FactsRepo::parseCsv("category,subcategory,name\nА,Б,В\nА,,Г\n"), true);
