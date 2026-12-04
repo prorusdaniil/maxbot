@@ -53,6 +53,6 @@ function apiRun(string $errorLog, callable $handler): never
         fail($e->getMessage());
     } catch (Throwable $e) {
         logException($errorLog, $e);
-        fail('Внутренняя ошибка сервера.', 500);
+        fail('Внутренняя ошибка сервера: ' . get_class($e) . ': ' . $e->getMessage(), 500);
     }
 }
