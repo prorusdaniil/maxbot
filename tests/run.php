@@ -66,6 +66,8 @@ class FakeBooks extends Books
     public bool $fail = false;
     public bool $failTitles = false;
     public string $featureText = '';
+    /** @var array<int,string>|null подмена списка параграфов книги */
+    public ?array $titles = null;
 
     public function __construct()
     {
@@ -80,12 +82,10 @@ class FakeBooks extends Books
         return [3 => 'История', 5 => 'Биология'];
     }
 
-    public function fetchParagraphTitles(int $bookId): array
+    /** @return array<int,string> */
+    private function paragraphTitles(): array
     {
-        if ($this->failTitles) {
-            throw new HttpException('HTTP 500', 500);
-        }
-        return [
+        return $this->titles ?? [
             1 => 'Древний Рим',
             7 => 'Параграф 7',
             11 => '§ 11-12. Внешняя политика Ивана Грозного',
@@ -93,9 +93,17 @@ class FakeBooks extends Books
         ];
     }
 
+    public function fetchParagraphTitles(int $bookId): array
+    {
+        if ($this->failTitles) {
+            throw new HttpException('HTTP 500', 500);
+        }
+        return $this->paragraphTitles();
+    }
+
     public function fetchParagraph(int $bookId, int $paragraphId): array
     {
-        if ($paragraphId === 404) {
+        if (!isset($this->paragraphTitles()[$paragraphId])) {
             throw new HttpException('HTTP 404', 404);
         }
         return ["Параграф $paragraphId", 'Текст параграфа.'];
@@ -234,15 +242,30 @@ run(message($u, 'Древний Рим'));
 check('ошибка загрузки тем', str_contains($api->lastText(), 'Не удалось выполнить поиск по теме'));
 $books->failTitles = false;
 
+foreach ([12 => 11, 13 => 11, 14 => 11] as $missing => $expected) {
+    $api->reset();
+    run(message($u, (string)$missing));
+    $sent = $api->sent();
+    check(
+        "нет параграфа $missing: сообщение и предыдущий $expected",
+        ($sent[0]['text'] ?? '') === "Параграф $missing в базе отсутствует, взят предыдущий существующий"
+            && str_contains($sent[1]['text'] ?? '', "Параграф $expected")
+            && buttons($sent[1] ?? []) === ['feature:summary', 'feature:answers', 'feature:theses', 'quiz', 'discuss', 'choose_book'],
+        json_encode($sent, JSON_UNESCAPED_UNICODE)
+    );
+}
+
+$books->titles = [11 => '§ 11-12. Внешняя политика Ивана Грозного', 15 => 'Трёхпольная система земледелия'];
 $api->reset();
-run(message($u, '404'));
-check('параграф не найден', str_contains($api->lastText(), 'Не удалось загрузить параграф'));
+run(message($u, '4'));
+check('нет более раннего параграфа — прежняя ошибка', str_contains($api->lastText(), 'Не удалось загрузить параграф') && count($api->sent()) === 1, $api->lastText());
+$books->titles = null;
 
 foreach (['11-12', '11 - 12', '11–12', '§ 11-12'] as $range) {
     $api->reset();
     run(message($u, $range));
     $sent = $api->sent()[0];
-    check("диапазон '$range' открывает параграф 11", str_contains($sent['text'], 'Параграф 11') && $llm->requests === [], json_encode($sent));
+    check("диапазон '$range' открывает параграф 11", str_contains($sent['text'], 'Параграф 11') && buttons($sent) === ['feature:summary', 'feature:answers', 'feature:theses', 'quiz', 'discuss', 'choose_book'] && $llm->requests === [], json_encode($sent));
 }
 
 $api->reset();

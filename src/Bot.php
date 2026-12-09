@@ -167,12 +167,34 @@ final class Bot
             return;
         }
 
+        $requestedId = $paragraphId;
+        $substituted = false;
         try {
             [$title] = $this->books->fetchParagraph($context->bookId, $paragraphId);
         } catch (HttpException | BookApiError $e) {
-            logException("Не удалось загрузить параграф $paragraphId книги {$context->bookId}", $e);
-            $this->sendText($chatId, 'Не удалось загрузить параграф. Проверь номер и попробуй ещё раз.');
-            return;
+            // «11-12» в базе хранится как 11, поэтому номера вроде 12 нет:
+            // берём ближайший существующий параграф этой книги с меньшим номером.
+            $previous = $e instanceof HttpException && $e->status === 404
+                ? $this->previousExistingParagraphId($context->bookId, $paragraphId)
+                : null;
+            if ($previous === null) {
+                logException("Не удалось загрузить параграф $paragraphId книги {$context->bookId}", $e);
+                $this->sendText($chatId, 'Не удалось загрузить параграф. Проверь номер и попробуй ещё раз.');
+                return;
+            }
+            try {
+                [$title] = $this->books->fetchParagraph($context->bookId, $previous);
+            } catch (HttpException | BookApiError $fallbackError) {
+                logException("Не удалось загрузить параграф $previous книги {$context->bookId}", $fallbackError);
+                $this->sendText($chatId, 'Не удалось загрузить параграф. Проверь номер и попробуй ещё раз.');
+                return;
+            }
+            $paragraphId = $previous;
+            $substituted = true;
+        }
+
+        if ($substituted) {
+            $this->sendText($chatId, "Параграф $requestedId в базе отсутствует, взят предыдущий существующий");
         }
 
         $context->paragraphId = $paragraphId;
@@ -214,6 +236,26 @@ final class Bot
             return null;
         }
         return $paragraphId;
+    }
+
+    /** Ближайший параграф этой книги с номером меньше $paragraphId, либо null. */
+    private function previousExistingParagraphId(int $bookId, int $paragraphId): ?int
+    {
+        try {
+            $titles = $this->books->fetchParagraphTitles($bookId);
+        } catch (HttpException | BookApiError $e) {
+            logException("Не удалось загрузить список параграфов книги $bookId", $e);
+            return null;
+        }
+
+        $previous = null;
+        foreach (array_keys($titles) as $id) {
+            $id = (int)$id;
+            if ($id < $paragraphId && ($previous === null || $id > $previous)) {
+                $previous = $id;
+            }
+        }
+        return $previous;
     }
 
     private function handleDiscussion(UserContext $context, int $userId, int $chatId, string $question): void
