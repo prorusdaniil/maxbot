@@ -9,9 +9,22 @@ function createTestSchema(PDO $pdo): void
         created_at TEXT NOT NULL, user_id INTEGER NOT NULL, user_name TEXT NULL, book_id INTEGER NULL, paragraph_id INTEGER NULL,
         feature TEXT NOT NULL, input_tokens INTEGER NOT NULL DEFAULT 0, cached_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0
     )');
-    $pdo->exec('CREATE TABLE feedback (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, user_name TEXT NULL, text TEXT NOT NULL,
-        resolved INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+    $pdo->exec('CREATE TABLE feedback_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL,
+        weight INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT \'open\', pr_url TEXT NULL,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, closed_at TEXT NULL
+    )');
+    $pdo->exec('CREATE TABLE feedback_inbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, user_name TEXT NULL, kind TEXT NOT NULL, text TEXT NOT NULL,
+        processed INTEGER NOT NULL DEFAULT 0, item_id INTEGER NULL, attempts INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL, processed_at TEXT NULL
+    )');
+    $pdo->exec('CREATE TABLE feedback_votes (
+        item_id INTEGER NOT NULL, user_id INTEGER NOT NULL, inbox_id INTEGER NULL, created_at TEXT NOT NULL,
+        PRIMARY KEY (item_id, user_id)
+    )');
+    $pdo->exec('CREATE TABLE feedback_opinions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, rating INTEGER NOT NULL, created_at TEXT NOT NULL
     )');
     $pdo->exec('CREATE TABLE admins (
         id INTEGER PRIMARY KEY AUTOINCREMENT, login TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,

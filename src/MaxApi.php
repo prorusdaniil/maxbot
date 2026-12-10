@@ -119,6 +119,39 @@ final class Keyboards
         return self::keyboard([[self::button(...self::config()['feedback_cancel'])]]);
     }
 
+    public static function feedbackMenu(): array
+    {
+        $rows = [];
+        foreach (self::config()['feedback']['buttons'] as [$text, $payload]) {
+            $rows[] = [self::button($text, $payload)];
+        }
+        $rows[] = [self::button(...self::config()['feedback_cancel'])];
+        return self::keyboard($rows);
+    }
+
+    /** @param list<array{id:int,title:string,weight:int}> $items */
+    public static function feedbackVote(string $kind, array $items): array
+    {
+        $rows = [];
+        foreach ($items as $item) {
+            $title = mb_strlen($item['title'], 'UTF-8') > 60 ? mb_substr($item['title'], 0, 59, 'UTF-8') . '…' : $item['title'];
+            $rows[] = [self::button($title . ' (+' . $item['weight'] . ')', 'fb:vote:' . $item['id'])];
+        }
+        $rows[] = [self::button(self::config()['feedback_vote'][$kind]['other'], "fb:new:$kind")];
+        $rows[] = [self::button(...self::config()['feedback_cancel'])];
+        return self::keyboard($rows);
+    }
+
+    public static function feedbackRate(): array
+    {
+        $rows = [];
+        foreach (self::config()['feedback_rate']['buttons'] as [$text, $payload]) {
+            $rows[] = [self::button($text, $payload)];
+        }
+        $rows[] = [self::button(...self::config()['feedback_cancel'])];
+        return self::keyboard($rows);
+    }
+
     public static function backToStart(): array
     {
         return self::keyboard([[self::button(...self::config()['back_to_start'])]]);
