@@ -4,156 +4,118 @@ if (!defined('DASHBOARD_BOOT')) {
     exit;
 }
 
-$period = $_GET['period'] ?? '1';
 $statusFilter = $_GET['status'] ?? 'open';
-if (!in_array($statusFilter, ['all', 'open', 'resolved'], true)) {
-    $statusFilter = 'all';
+if (!in_array($statusFilter, ['all', 'open', 'in_progress', 'closed', 'rejected'], true)) {
+    $statusFilter = 'open';
 }
 
-$since = null;
-$periodLabel = 'За всё время';
-switch ($period) {
-    case '1':
-        $since = date('Y-m-d H:i:s', strtotime('-1 day'));
-        $periodLabel = 'За 24 часа';
-        break;
-    case '7':
-        $since = date('Y-m-d H:i:s', strtotime('-7 days'));
-        $periodLabel = 'За 7 дней';
-        break;
-    case '30':
-        $since = date('Y-m-d H:i:s', strtotime('-30 days'));
-        $periodLabel = 'За 30 дней';
-        break;
-    case 'month':
-        $since = date('Y-m-d H:i:s', strtotime('first day of this month 00:00:00'));
-        $periodLabel = 'С 1 числа месяца';
-        break;
-    case 'all':
-    default:
-        $period = 'all';
-        break;
-}
-
-// ---------------------------------------------------------
-// ЧТЕНИЕ ОТЗЫВОВ И СЧЁТЧИКОВ (ТОЛЬКО ПРОСМОТР, БЕЗ ИЗМЕНЕНИЯ БД)
-// ---------------------------------------------------------
-$counts = ['total' => 0, 'open' => 0, 'resolved' => 0];
-$reviews = [];
+// Только просмотр: записи создаёт и сливает bin/classify_feedback.php, закрывает API (POST /api.php/feedback/close).
+$items = [];
+$inbox = [];
+$summary = ['positive' => 0, 'negative' => 0, 'total' => 0, 'pending' => 0];
 $dbError = null;
-
 try {
-    $repo = Feedback::fromEnv();
-    $counts = $repo->counts($since);
-    $reviews = $repo->list($since, $statusFilter, 200);
+    $repo = FeedbackItems::fromEnv();
+    $items = $repo->listItems($statusFilter, 200);
+    $inbox = $repo->listInbox(true, 100);
+    $summary = $repo->summary();
 } catch (Throwable $e) {
-    logException('Не удалось прочитать отзывы', $e);
-    $dbError = 'Не удалось загрузить отзывы из базы данных. Проверьте, что таблица feedback создана.';
+    logException('Не удалось прочитать обратную связь', $e);
+    $dbError = 'Не удалось загрузить данные из базы. Проверьте, что применена миграция 0005 (php bin/migrate.php).';
 }
 
-function buildFilterUrl(string $period, string $status): string
-{
-    return '?' . http_build_query(['page' => 'feedback', 'period' => $period, 'status' => $status]);
-}
+$statusLabels = ['open' => 'Открыта', 'in_progress' => 'В работе', 'closed' => 'Закрыта', 'rejected' => 'Отклонена'];
+$kindLabels = ['feature' => 'Фича', 'bug' => 'Баг', 'unknown' => 'Не определено'];
 ?>
 <div class="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 mb-8">
-    <h1 class="text-2xl font-bold text-slate-800">Отзывы пользователей</h1>
-    <div class="flex flex-wrap items-center justify-center gap-3">
-                    <nav class="flex flex-wrap gap-1 bg-indigo-800 p-1 rounded-lg">
-                        <?php foreach (['all' => 'Всё время', '1' => '1 день', '7' => '7 дней', '30' => '30 дней', 'month' => 'С 1-го числа'] as $key => $label): ?>
-                            <a href="<?= h(buildFilterUrl($key, $statusFilter)) ?>"
-                               class="<?= $period === $key ? 'bg-indigo-600 text-white shadow' : 'text-indigo-100 hover:text-white hover:bg-indigo-700' ?> px-3 py-1.5 rounded-md text-sm font-medium transition-all">
-                                <?= h($label) ?>
-                            </a>
-                        <?php endforeach; ?>
-                    </nav>
-                    <nav class="flex flex-wrap gap-1 bg-indigo-800 p-1 rounded-lg">
-                        <?php foreach (['all' => 'Все', 'open' => 'Открытые', 'resolved' => 'Решённые'] as $key => $label): ?>
-                            <a href="<?= h(buildFilterUrl($period, $key)) ?>"
-                               class="<?= $statusFilter === $key ? 'bg-indigo-600 text-white shadow' : 'text-indigo-100 hover:text-white hover:bg-indigo-700' ?> px-3 py-1.5 rounded-md text-sm font-medium transition-all">
-                                <?= h($label) ?>
-                            </a>
-                        <?php endforeach; ?>
-                    </nav>
-                </div>
+    <h1 class="text-2xl font-bold text-slate-800">Обратная связь</h1>
+    <nav class="flex flex-wrap gap-1 bg-indigo-800 p-1 rounded-lg">
+        <?php foreach (['all' => 'Все', 'open' => 'Открытые', 'in_progress' => 'В работе', 'closed' => 'Закрытые', 'rejected' => 'Отклонённые'] as $key => $label): ?>
+            <a href="<?= h('?' . http_build_query(['page' => 'feedback', 'status' => $key])) ?>"
+               class="<?= $statusFilter === $key ? 'bg-indigo-600 text-white shadow' : 'text-indigo-100 hover:text-white hover:bg-indigo-700' ?> px-3 py-1.5 rounded-md text-sm font-medium transition-all">
+                <?= h($label) ?>
+            </a>
+        <?php endforeach; ?>
+    </nav>
 </div>
 <div>
+    <?php if ($dbError !== null): ?>
+        <div class="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl p-4 mb-6 text-sm"><?= h($dbError) ?></div>
+    <?php endif; ?>
 
-            <?php if ($dbError !== null): ?>
-                <div class="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl p-4 mb-6 text-sm">
-                    <?= h($dbError) ?>
-                </div>
-            <?php endif; ?>
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-6 mb-8">
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col justify-between">
+            <span class="text-slate-500 text-xs font-bold uppercase tracking-wider mb-2">Ждут классификации</span>
+            <span class="text-3xl font-extrabold text-amber-600"><?= (int)$summary['pending'] ?></span>
+        </div>
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col justify-between">
+            <span class="text-slate-500 text-xs font-bold uppercase tracking-wider mb-2">Оценки 👍 / 👎</span>
+            <span class="text-3xl font-extrabold text-slate-800"><?= (int)$summary['positive'] ?> / <?= (int)$summary['negative'] ?></span>
+        </div>
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col justify-between">
+            <span class="text-slate-500 text-xs font-bold uppercase tracking-wider mb-2">Баланс оценок</span>
+            <span class="text-3xl font-extrabold <?= $summary['total'] >= 0 ? 'text-emerald-600' : 'text-red-600' ?>"><?= $summary['total'] > 0 ? '+' : '' ?><?= (int)$summary['total'] ?></span>
+        </div>
+    </div>
 
-            <!-- Карточки Основных Показателей -->
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-6 mb-8">
-                <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col justify-between">
-                    <span class="text-slate-500 text-xs font-bold uppercase tracking-wider mb-2">Всего отзывов</span>
-                    <span id="count-total" class="text-3xl font-extrabold text-slate-800"><?= number_format($counts['total'], 0, '.', ' ') ?></span>
-                </div>
-                <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col justify-between">
-                    <span class="text-slate-500 text-xs font-bold uppercase tracking-wider mb-2">Не решённые</span>
-                    <span id="count-open" class="text-3xl font-extrabold text-amber-600"><?= number_format($counts['open'], 0, '.', ' ') ?></span>
-                </div>
-                <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex flex-col justify-between">
-                    <span class="text-slate-500 text-xs font-bold uppercase tracking-wider mb-2">Решённые (resolved)</span>
-                    <span id="count-resolved" class="text-3xl font-extrabold text-emerald-600"><?= number_format($counts['resolved'], 0, '.', ' ') ?></span>
-                </div>
-            </div>
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden mb-8">
+        <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+            <h2 class="text-lg font-semibold text-slate-800">Запросы и баги</h2>
+            <span class="text-xs text-slate-400">Показано: <?= count($items) ?></span>
+        </div>
+        <div class="overflow-x-auto">
+            <table class="min-w-full divide-y divide-slate-200">
+                <thead class="bg-slate-50">
+                    <tr>
+                        <th class="px-6 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">#</th>
+                        <th class="px-6 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Тип</th>
+                        <th class="px-6 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Запись</th>
+                        <th class="px-6 py-3 text-right text-xs font-semibold text-slate-500 uppercase tracking-wider">Вес</th>
+                        <th class="px-6 py-3 text-right text-xs font-semibold text-slate-500 uppercase tracking-wider">Статус</th>
+                    </tr>
+                </thead>
+                <tbody class="bg-white divide-y divide-slate-200">
+                    <?php if (!$items): ?>
+                        <tr><td colspan="5" class="px-6 py-10 text-center text-slate-400">Записей пока нет</td></tr>
+                    <?php endif; ?>
+                    <?php foreach ($items as $item): ?>
+                        <tr class="hover:bg-slate-50">
+                            <td class="px-6 py-4 text-sm text-slate-500 align-top">#<?= (int)$item['id'] ?><div class="text-xs text-slate-400"><?= h($item['created_at']) ?></div></td>
+                            <td class="px-6 py-4 text-sm align-top"><?= h($kindLabels[$item['kind']] ?? $item['kind']) ?></td>
+                            <td class="px-6 py-4 text-sm text-slate-800 align-top max-w-xl break-words">
+                                <div class="font-medium"><?= h($item['title']) ?></div>
+                                <div class="text-slate-500 whitespace-pre-wrap"><?= h($item['description']) ?></div>
+                                <?php if (!empty($item['pr_url'])): ?><div class="text-xs mt-1"><a class="text-indigo-600 hover:underline" href="<?= h($item['pr_url']) ?>" target="_blank" rel="noopener noreferrer">PR</a></div><?php endif; ?>
+                            </td>
+                            <td class="px-6 py-4 text-right text-sm font-bold text-slate-800 align-top"><?= (int)$item['weight'] ?></td>
+                            <td class="px-6 py-4 text-right text-sm align-top"><?= h($statusLabels[$item['status']] ?? $item['status']) ?></td>
+                        </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+    </div>
 
-            <!-- Таблица Отзывов -->
-            <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
-                <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-                    <h2 class="text-lg font-semibold text-slate-800">Отзывы пользователей</h2>
-                    <span class="text-xs text-slate-400">Показано: <?= count($reviews) ?></span>
-                </div>
-                <div class="overflow-x-auto">
-                    <table class="min-w-full divide-y divide-slate-200">
-                        <thead class="bg-slate-50">
-                            <tr>
-                                <th class="px-6 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Дата</th>
-                                <th class="px-6 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Пользователь</th>
-                                <th class="px-6 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wider">Отзыв</th>
-                                <th class="px-6 py-3 text-right text-xs font-semibold text-slate-500 uppercase tracking-wider">Resolved</th>
-                            </tr>
-                        </thead>
-                        <tbody class="bg-white divide-y divide-slate-200">
-                            <?php if (empty($reviews)): ?>
-                                <tr>
-                                    <td colspan="4" class="px-6 py-10 text-center text-slate-400">Отзывов за выбранный период пока нет</td>
-                                </tr>
-                            <?php else: ?>
-                                <?php foreach ($reviews as $review): ?>
-                                    <tr data-review-row="<?= $review['id'] ?>" class="hover:bg-slate-50 transition-colors <?= $review['resolved'] ? 'bg-slate-50/70' : '' ?>">
-                                        <td class="px-6 py-4 whitespace-nowrap text-sm text-slate-500 align-top">
-                                            <div class="font-medium text-slate-700"><?= h($review['created_at']) ?></div>
-                                            <div class="text-xs text-slate-400">#<?= $review['id'] ?></div>
-                                        </td>
-                                        <td class="px-6 py-4 whitespace-nowrap text-sm text-slate-700 align-top">
-                                            <div class="font-medium text-slate-900">
-                                                <?= $review['user_name'] !== null && $review['user_name'] !== '' ? h($review['user_name']) : 'Без имени' ?>
-                                            </div>
-                                            <div class="text-xs text-slate-400">user_id: <?= $review['user_id'] ?></div>
-                                        </td>
-                                        <td class="px-6 py-4 text-sm text-slate-800 align-top max-w-xl whitespace-pre-wrap break-words"><?= h($review['text']) ?></td>
-                                        <td class="px-6 py-4 whitespace-nowrap text-right text-sm align-top">
-                                            <div class="inline-flex items-center justify-end gap-2.5">
-                                                <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium <?= $review['resolved'] ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800' ?>">
-                                                    <?= $review['resolved'] ? 'Решено' : 'Открыт' ?>
-                                                </span>
-                                                <input type="checkbox"
-                                                       disabled
-                                                       aria-label="Resolved"
-                                                       class="w-4 h-4 rounded border-slate-300 text-indigo-600 opacity-75 cursor-default"
-                                                       <?= $review['resolved'] ? 'checked' : '' ?>>
-                                            </div>
-                                        </td>
-                                    </tr>
-                                <?php endforeach; ?>
-                            <?php endif; ?>
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-        <p class="mt-8 text-center text-sm text-slate-500">Отзывы пользователей бота · <?= h($periodLabel) ?></p>
+    <div class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+            <h2 class="text-lg font-semibold text-slate-800">Очередь на классификацию</h2>
+            <span class="text-xs text-slate-400">php bin/classify_feedback.php · показано: <?= count($inbox) ?></span>
+        </div>
+        <div class="overflow-x-auto">
+            <table class="min-w-full divide-y divide-slate-200">
+                <tbody class="bg-white divide-y divide-slate-200">
+                    <?php if (!$inbox): ?>
+                        <tr><td class="px-6 py-10 text-center text-slate-400">Очередь пуста</td></tr>
+                    <?php endif; ?>
+                    <?php foreach ($inbox as $row): ?>
+                        <tr class="hover:bg-slate-50">
+                            <td class="px-6 py-4 text-sm text-slate-500 align-top whitespace-nowrap"><?= h($row['created_at']) ?><div class="text-xs text-slate-400"><?= h($row['user_name'] ?? 'Без имени') ?> · user_id: <?= (int)$row['user_id'] ?></div></td>
+                            <td class="px-6 py-4 text-sm align-top"><?= h($kindLabels[$row['kind']] ?? $row['kind']) ?><?= (int)$row['attempts'] > 0 ? ' · попыток: ' . (int)$row['attempts'] : '' ?></td>
+                            <td class="px-6 py-4 text-sm text-slate-800 align-top max-w-xl whitespace-pre-wrap break-words"><?= h($row['text']) ?></td>
+                        </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+    </div>
 </div>

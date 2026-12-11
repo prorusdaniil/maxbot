@@ -386,63 +386,172 @@ $api->reset();
 run(callback($u, 'menu'));
 check('после «Другая книга» старый параграф сброшен', str_contains($api->lastText(), 'Сначала загрузи параграф'));
 
-echo "Отзывы\n";
+echo "Обратная связь\n";
+$llmCallsBefore = count($llm->requests);
 $uFb = 77;
 $api->reset();
 run(callback($uFb, 'feedback'));
+check('кнопка обратной связи показывает три варианта', buttons($api->sent()[0]) === ['fb:feature', 'fb:bug', 'fb:rate', 'choose_book'], json_encode($api->sent()[0]));
+
+$api->reset();
+run(callback($uFb, 'fb:feature'));
 $sent = $api->sent()[0];
-check('кнопка отзыва переводит в режим ввода с отменой', str_contains($sent['text'], 'Напиши свой отзыв') && buttons($sent) === ['choose_book']);
+check('пустой список запросов предлагает написать первым', str_contains($sent['text'], 'Пока никто') && buttons($sent) === ['fb:new:feature', 'choose_book']);
+
+$api->reset();
+run(callback($uFb, 'fb:new:feature'));
+$sent = $api->sent()[0];
+check('«Другое» переводит в ввод текста с отменой', str_contains($sent['text'], 'чего не хватает') && buttons($sent) === ['choose_book']);
 
 $api->reset();
 run(callback($uFb, 'choose_book'));
-check('отмена отзыва возвращает к списку книг', $api->lastText() === 'Привет! Выбери книгу:');
+check('отмена возвращает к списку книг', $api->lastText() === 'Привет! Выбери книгу:');
 
-run(callback($uFb, 'feedback'));
+run(callback($uFb, 'fb:new:feature'));
 $api->reset();
 run(message($uFb, 'ок'));
-check('короткий отзыв отклонён', str_contains($api->lastText(), 'слишком короткий'));
-
+check('короткий текст отклонён', str_contains($api->lastText(), 'слишком короткое'));
 $api->reset();
 run(message($uFb, '12345678'));
-check('отзыв без букв отклонён', str_contains($api->lastText(), 'осмысленный текстовый отзыв'));
-
+check('текст без букв отклонён', str_contains($api->lastText(), 'осмысленный текст'));
 $api->reset();
 run(message($uFb, 'аааааааааааа'));
-check('отзыв из повторяющихся символов отклонён', str_contains($api->lastText(), 'повторяющиеся символы'));
+check('повторяющиеся символы отклонены', str_contains($api->lastText(), 'повторяющиеся символы'));
 
 $api->reset();
-$fbMsg = message($uFb, 'Отличный бот, очень помогает готовиться!');
+$fbMsg = message($uFb, 'Сделайте кнопку поиска по параграфам');
 $fbMsg['message']['sender']['username'] = 'ivan_student';
 run($fbMsg);
 $sent = $api->sent()[0];
-check('валидный отзыв сохранён', str_contains($sent['text'], 'Спасибо!') && buttons($sent) === ['choose_book']);
-
-$savedRows = $pdo->query('SELECT user_id, user_name, text, resolved, created_at FROM feedback WHERE user_id = 77')->fetchAll();
-check('отзыв записан в БД с resolved=0', count($savedRows) === 1 && $savedRows[0]['user_name'] === 'ivan_student' && (int)$savedRows[0]['resolved'] === 0 && $savedRows[0]['created_at'] !== '');
+check('валидный текст сохранён', str_contains($sent['text'], 'Спасибо!') && buttons($sent) === ['choose_book']);
+$row = $pdo->query('SELECT user_id, user_name, kind, text, processed FROM feedback_inbox WHERE user_id = 77')->fetch();
+check('текст в inbox: тип feature, processed=0, без вызова LLM', $row && $row['kind'] === 'feature' && $row['user_name'] === 'ivan_student' && (int)$row['processed'] === 0 && count($llm->requests) === $llmCallsBefore, json_encode($row));
 
 $api->reset();
-run(callback($uFb, 'feedback'));
-check('повторный отзыв сразу заблокирован кулдауном', str_contains($api->lastText(), 'недавно уже отправлял'));
+run(callback($uFb, 'fb:new:bug'));
+check('кулдаун блокирует следующее обращение', str_contains($api->lastText(), 'Слишком часто'));
 
-// Прямая проверка антиспама и дашборда Feedback
-$fbRepo = new Feedback($pdo);
+// Голосование
+$fb = new FeedbackItems($pdo, 3, 30);
+$itemA = $fb->createItem('feature', 'Кнопка поиска', 'Поиск по параграфам');
+$itemB = $fb->createItem('feature', 'Тёмная тема', 'Тёмное оформление');
+$bugA = $fb->createItem('bug', 'Тест не открывается', 'Тест зависает');
+$api->reset();
+run(callback(91, 'fb:feature'));
+$sent = $api->sent()[0];
+check('список голосования: записи нужного типа + «Другое»', buttons($sent) === ['fb:vote:' . $itemA, 'fb:vote:' . $itemB, 'fb:new:feature', 'choose_book'], json_encode(buttons($sent)));
+$api->reset();
+run(callback(91, 'fb:vote:' . $itemA));
+check('голос принят', str_contains($api->lastText(), 'голос учтён'));
+check('вес = число голосов', (int)$pdo->query("SELECT weight FROM feedback_items WHERE id = $itemA")->fetchColumn() === 1);
+$api->reset();
+run(callback(91, 'fb:vote:' . $itemA));
+check('повторный голос отклонён', str_contains($api->lastText(), 'уже голосовал'));
+check('вес не вырос от повторного голоса', (int)$pdo->query("SELECT weight FROM feedback_items WHERE id = $itemA")->fetchColumn() === 1);
+$api->reset();
+run(callback(91, 'fb:feature'));
+check('проголосованная запись исчезает из списка', !in_array('fb:vote:' . $itemA, buttons($api->sent()[0]), true));
+
+// Мнения
+$api->reset();
+run(callback(92, 'fb:rate'));
+check('оценка: кнопки 👍/👎', buttons($api->sent()[0]) === ['fb:rate:up', 'fb:rate:down', 'choose_book']);
+$api->reset();
+run(callback(92, 'fb:rate:up'));
+check('мнение сохранено без LLM', (int)$pdo->query('SELECT SUM(rating) FROM feedback_opinions WHERE user_id = 92')->fetchColumn() === 1 && count($llm->requests) === $llmCallsBefore);
+
+// Антиспам напрямую
 $t0 = strtotime('2026-12-01 12:00:00');
-check('Feedback: длинный отзыв отклонён', !$fbRepo->submit(88, 'user88', str_repeat('а', 2001), $t0)['ok']);
-check('Feedback: первый отзыв принят', $fbRepo->submit(88, 'user88', 'Первый отзыв про бота', $t0)['ok']);
-check('Feedback: кулдаун 5 минут блокирует', !$fbRepo->submit(88, 'user88', 'Второй отзыв слишком рано', $t0 + 60)['ok']);
-check('Feedback: дубликат отклонён после кулдауна', !$fbRepo->submit(88, 'user88', '  первый   отзыв про бота ', $t0 + 400)['ok']);
-check('Feedback: второй отзыв принят после кулдауна', $fbRepo->submit(88, 'user88', 'Второй отзыв по делу', $t0 + 400)['ok']);
-check('Feedback: третий отзыв принят после кулдауна', $fbRepo->submit(88, 'user88', 'Третий отзыв по делу', $t0 + 800)['ok']);
-check('Feedback: дневной лимит (3 в сутки) блокирует четвёртый', !$fbRepo->submit(88, 'user88', 'Четвёртый отзыв за день', $t0 + 1200)['ok']);
-check('Feedback: через сутки лимит сбрасывается', $fbRepo->submit(88, 'user88', 'Отзыв на следующий день', $t0 + 86401)['ok']);
+check('текст: слишком длинный отклонён', !$fb->submitText(300, 'u', 'bug', str_repeat('а', 2001), $t0)['ok']);
+check('текст: неверный тип отклонён', !$fb->submitText(300, 'u', 'opinion', 'Хороший бот, спасибо', $t0)['ok']);
+check('текст: первый принят', $fb->submitText(300, 'u', 'bug', 'Кнопка меню не работает', $t0)['ok']);
+check('кулдаун 30 с блокирует', !$fb->submitText(300, 'u', 'bug', 'Ещё одна проблема с тестом', $t0 + 10)['ok']);
+check('дубликат текста отклонён', !$fb->submitText(300, 'u', 'bug', '  кнопка   МЕНЮ не работает ', $t0 + 40)['ok']);
+check('второй принят после кулдауна', $fb->submitText(300, 'u', 'bug', 'Ещё одна проблема с тестом', $t0 + 40)['ok']);
+check('голос тоже входит в общий лимит', $fb->vote($bugA, 300, $t0 + 80)['ok']);
+check('дневной лимит (3 действия) блокирует', !$fb->addOpinion(300, 1, $t0 + 120)['ok']);
+check('через сутки лимит сбрасывается', $fb->addOpinion(300, 1, $t0 + 86401 + 40)['ok']);
+check('оценка вне ±1 отклонена', !$fb->addOpinion(301, 5, $t0)['ok']);
 
-$listAll = $fbRepo->list(null, 'all');
-$firstId = $listAll[0]['id'];
-check('Feedback: setResolved помечает resolved', $fbRepo->setResolved($firstId, true) && !$fbRepo->setResolved(999999, true));
-$counts = $fbRepo->counts();
-check('Feedback: counts и фильтр status', $counts['resolved'] === 1 && $counts['open'] === 4 && count($fbRepo->list(null, 'resolved')) === 1 && count($fbRepo->list(null, 'open')) === 4, json_encode($counts));
-$fbRepo->setResolved($firstId, false);
-check('Feedback: снятие resolved', $fbRepo->counts()['resolved'] === 0);
+// Пакетный классификатор
+$pdo->exec('DELETE FROM feedback_inbox');
+$pdo->exec('DELETE FROM feedback_votes');
+$pdo->exec('DELETE FROM feedback_opinions');
+$pdo->exec('DELETE FROM feedback_items');
+$fbc = new FeedbackItems($pdo, 100, 0);
+$existing = $fbc->createItem('feature', 'Тёмная тема', 'Тёмное оформление');
+$fbc->submitText(401, 'a', 'feature', 'сделайте кнопку поиска', $t0);
+$fbc->submitText(402, 'b', 'feature', 'поиск хочу', $t0 + 1);
+$fbc->submitText(403, 'c', 'feature', 'добавьте ночной режим', $t0 + 2);
+$fbc->submitText(404, 'd', 'feature', 'asdf qwer zxcv spam', $t0 + 3);
+$fbc->submitText(405, 'e', 'bug', 'тест не открывается', $t0 + 4);
+// Старый отзыв из миграции: kind = unknown
+$pdo->prepare("INSERT INTO feedback_inbox (user_id, user_name, kind, text, processed, attempts, created_at) VALUES (406, 'f', 'unknown', 'Отличный бот', 0, 0, ?)")->execute([date('Y-m-d H:i:s', $t0 - 86400 * 30)]);
+
+$ids = $pdo->query('SELECT id, user_id FROM feedback_inbox ORDER BY id')->fetchAll(PDO::FETCH_KEY_PAIR);
+$byUser = array_flip($ids);
+$llm2 = new class implements LlmClient {
+    public array $requests = [];
+    public array $replies = [];
+    public function usage(): array { return ['input' => 0, 'cached' => 0, 'output' => 0]; }
+    public function complete(string $systemPrompt, string $userContent, ?int $maxTokens = null): string
+    {
+        $this->requests[] = $userContent;
+        return array_shift($this->replies) ?? '{}';
+    }
+};
+// Порядок групп — по первому появлению: feature, bug, unknown
+$llm2->replies[] = json_encode([
+    (string)$byUser[401] => ['new' => 'search', 'title' => 'Кнопка поиска', 'description' => 'Поиск'],
+    (string)$byUser[402] => ['new' => 'search', 'title' => 'Кнопка поиска', 'description' => 'Поиск'],
+    (string)$byUser[403] => ['item' => $existing],
+    (string)$byUser[404] => ['spam' => true],
+]);
+$llm2->replies[] = '```json' . "\n" . json_encode([(string)$byUser[405] => ['new' => 'quiz', 'title' => 'Тест не открывается', 'description' => 'Тест зависает']]) . "\n```";
+$llm2->replies[] = json_encode([(string)$byUser[406] => ['opinion' => 1]]);
+
+$dry = (new FeedbackClassifier($fbc, $llm2))->run(100, true);
+check('dry-run ничего не пишет', (int)$pdo->query('SELECT COUNT(*) FROM feedback_inbox WHERE processed = 1')->fetchColumn() === 0 && (int)$pdo->query('SELECT COUNT(*) FROM feedback_items')->fetchColumn() === 1 && $dry['created'] === 2);
+
+$llm2->replies = array_slice([
+    json_encode([
+        (string)$byUser[401] => ['new' => 'search', 'title' => 'Кнопка поиска', 'description' => 'Поиск'],
+        (string)$byUser[402] => ['new' => 'search', 'title' => 'Кнопка поиска', 'description' => 'Поиск'],
+        (string)$byUser[403] => ['item' => $existing],
+        (string)$byUser[404] => ['spam' => true],
+    ]),
+    '```json' . "\n" . json_encode([(string)$byUser[405] => ['new' => 'quiz', 'title' => 'Тест не открывается', 'description' => 'Тест зависает']]) . "\n```",
+    json_encode([(string)$byUser[406] => ['opinion' => 1]]),
+], 0);
+$llm2->requests = [];
+$stats = (new FeedbackClassifier($fbc, $llm2))->run(100);
+check('классификатор: один вызов LLM на группу', $stats['calls'] === 3 && count($llm2->requests) === 3, json_encode($stats));
+check('классификатор: дубли слиты в одну запись с весом 2', (int)$pdo->query("SELECT weight FROM feedback_items WHERE title = 'Кнопка поиска'")->fetchColumn() === 2);
+check('классификатор: дубль существующей записи добавил голос', (int)$pdo->query("SELECT weight FROM feedback_items WHERE id = $existing")->fetchColumn() === 1);
+check('классификатор: спам и мнение закрыты без записей', $stats['spam'] === 1 && $stats['opinions'] === 1 && (int)$pdo->query('SELECT SUM(rating) FROM feedback_opinions')->fetchColumn() === 1);
+check('классификатор: все строки processed', (int)$pdo->query('SELECT COUNT(*) FROM feedback_inbox WHERE processed = 0')->fetchColumn() === 0 && $stats['failed'] === 0, json_encode($stats));
+check('классификатор: голоса классификатора не едят суточный лимит', (new FeedbackItems($pdo, 1, 0))->checkRateLimit(401, $t0 + 5) !== null && (new FeedbackItems($pdo, 2, 0))->checkRateLimit(403, $t0 + 5) === null);
+
+// Невалидный ответ LLM: остаётся в очереди, после 3 попыток закрывается
+$fbc->submitText(410, 'g', 'bug', 'что-то сломалось тут', $t0 + 10);
+$llm3 = new FakeLlm();
+$llm3->reply = 'не JSON';
+$cls = new FeedbackClassifier($fbc, $llm3);
+$cls->run(100);
+check('невалидный JSON: строка остаётся pending', (int)$pdo->query('SELECT COUNT(*) FROM feedback_inbox WHERE processed = 0')->fetchColumn() === 1);
+$cls->run(100);
+$cls->run(100);
+check('после 3 попыток строка закрывается без записи', (int)$pdo->query('SELECT COUNT(*) FROM feedback_inbox WHERE processed = 0')->fetchColumn() === 0);
+
+// API агента: top / close
+$topSearch = $fbc->top('feature');
+check('top: самая популярная открытая запись', $topSearch !== null && $topSearch['title'] === 'Кнопка поиска' && $topSearch['weight'] === 2, json_encode($topSearch));
+check('top без claim не меняет статус', $fbc->top('feature')['id'] === $topSearch['id']);
+$claimed = $fbc->top('feature', true);
+check('top?claim=1 берёт запись в работу', $claimed['id'] === $topSearch['id'] && $fbc->top('feature')['title'] === 'Тёмная тема');
+check('close закрывает запись, повтор безопасен', $fbc->close($topSearch['id'], 'https://github.com/x/y/pull/1') && $fbc->close($topSearch['id']) && !$fbc->close(999999));
+check('закрытая запись не попадает в top и сохраняет PR', $fbc->top('bug')['title'] === 'Тест не открывается'
+    && $pdo->query("SELECT pr_url FROM feedback_items WHERE id = {$topSearch['id']}")->fetchColumn() === 'https://github.com/x/y/pull/1');
 
 $books->fail = true;
 $api->reset();
@@ -618,7 +727,7 @@ check('сплиттер SQL учитывает кавычки и коммент�
 $seed = Migrator::splitStatements((string)file_get_contents(__DIR__ . '/../migrations/0003_admins.sql'));
 check('миграция admins разбирается на 4 выражения', count($seed) === 4, (string)count($seed));
 $files = (new Migrator($adminDb, __DIR__ . '/../migrations'))->files();
-check('миграции пронумерованы по порядку', array_keys($files) === ['0001_baseline', '0002_stats_token_columns', '0003_admins', '0004_local_celebrities_auto_increment'], json_encode(array_keys($files)));
+check('миграции пронумерованы по порядку', array_keys($files) === ['0001_baseline', '0002_stats_token_columns', '0003_admins', '0004_local_celebrities_auto_increment', '0005_feedback_items'], json_encode(array_keys($files)));
 check('раннер миграций разрешён в CLI', migrationsRunAllowed() === true);
 
 // --- BooksRepo: CRUD книг и параграфов ---

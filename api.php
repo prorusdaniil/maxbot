@@ -28,6 +28,51 @@ $request_method = $_SERVER["REQUEST_METHOD"];
 $uri = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 $uri = explode('/', trim($uri, '/'));
 
+// --- ЭНДПОИНТЫ ОБРАТНОЙ СВЯЗИ: GET /api.php/feedback/top[?kind=feature|bug][&claim=1], POST /api.php/feedback/close ---
+// Закрыты отдельным ключом FEEDBACK_API_KEY (заголовок X-API-Key), в том числе на чтение. Пустой ключ — доступ запрещён.
+if (in_array('feedback', $uri, true)) {
+    $feedbackKey = (string)env('FEEDBACK_API_KEY', '');
+    $providedFeedbackKey = (string)($_SERVER['HTTP_X_API_KEY'] ?? '');
+    if ($feedbackKey === '' || !hash_equals($feedbackKey, $providedFeedbackKey)) {
+        http_response_code(401);
+        echo json_encode(["error" => "Unauthorized: Invalid API Key"]);
+        exit();
+    }
+
+    $feedbackRepo = new FeedbackItems($pdo);
+    $feedbackAction = (string)end($uri);
+    if ($request_method === 'GET' && $feedbackAction === 'top') {
+        $kind = $_GET['kind'] ?? null;
+        if ($kind !== null && !in_array($kind, FeedbackItems::KINDS, true)) {
+            http_response_code(400);
+            echo json_encode(["error" => "kind must be feature or bug"]);
+            exit();
+        }
+        echo json_encode($feedbackRepo->top($kind, ($_GET['claim'] ?? '') === '1'), JSON_UNESCAPED_UNICODE);
+        exit();
+    }
+    if ($request_method === 'POST' && $feedbackAction === 'close') {
+        $body = json_decode(file_get_contents("php://input"), true);
+        $closeId = is_array($body) && isset($body['id']) ? (int)$body['id'] : 0;
+        $prUrl = is_array($body) && isset($body['pr_url']) && is_string($body['pr_url']) ? $body['pr_url'] : null;
+        if ($closeId <= 0) {
+            http_response_code(400);
+            echo json_encode(["error" => "Missing id"]);
+            exit();
+        }
+        if (!$feedbackRepo->close($closeId, $prUrl)) {
+            http_response_code(404);
+            echo json_encode(["error" => "Feedback item not found"]);
+            exit();
+        }
+        echo json_encode(["success" => true]);
+        exit();
+    }
+    http_response_code(404);
+    echo json_encode(["error" => "Unknown feedback endpoint"]);
+    exit();
+}
+
 // --- ПРОВЕРКА API КЛЮЧА (только для изменения данных); ключ задаётся в .env как API_KEY ---
 if (in_array($request_method, ['POST', 'PUT', 'DELETE'])) {
     $valid_api_key = (string)env('API_KEY', '');

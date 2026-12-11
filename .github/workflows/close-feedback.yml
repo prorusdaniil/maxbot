@@ -1,0 +1,29 @@
+name: Close feedback item
+
+# При merge PR закрывает запись обратной связи, id которой указан в описании PR строкой "Feedback-Id: N".
+# Секреты репозитория: FEEDBACK_API_URL (например https://example.com/maxbot/api.php) и FEEDBACK_API_KEY.
+on:
+  pull_request:
+    types: [closed]
+
+jobs:
+  close:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Close feedback item
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          FEEDBACK_API_URL: ${{ secrets.FEEDBACK_API_URL }}
+          FEEDBACK_API_KEY: ${{ secrets.FEEDBACK_API_KEY }}
+        run: |
+          id=$(printf '%s' "$PR_BODY" | grep -oiE 'Feedback-Id:[[:space:]]*[0-9]+' | head -n1 | grep -oE '[0-9]+' || true)
+          if [ -z "$id" ]; then
+            echo "В описании PR нет Feedback-Id, закрывать нечего"
+            exit 0
+          fi
+          curl --fail-with-body -sS -X POST "$FEEDBACK_API_URL/feedback/close" \
+            -H "X-API-Key: $FEEDBACK_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d "{\"id\": $id, \"pr_url\": \"$PR_URL\"}"
